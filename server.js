@@ -37,6 +37,8 @@ function regionAt(x, y) {
 const DAY_LEN = Number(process.env.DAY_SECONDS) || 360; // 昼6分
 const NIGHT_LEN = Number(process.env.NIGHT_SECONDS) || 120; // 夜2分
 const PLAYER_SPEED = 143;
+const PLAYER_RADIUS = 15; // 足元の判定。見た目より少し小さくして扉・角で引っかかりにくくする
+const DOOR_HALF = 42; // 建物の扉口は幅84（旧56は有効幅が狭く入りにくかった）
 const PLAYER_MAX_HP = 100;
 const BASE_MAX_HP = 1400;
 const TICK_MS = 50;          // シミュレーション 20Hz
@@ -50,7 +52,7 @@ const WEAPONS = {
   rifle2: { dmg: 60,  range: 720, arc: 0, cd: 0.78, dur: 220 }, // 北ゾンビのドロップ（攻撃力2倍）
   rifle3: { dmg: 90,  range: 720, arc: 0, cd: 0.78, dur: 260 }, // 西ゾンビのドロップ（3倍）
   rifle4: { dmg: 120, range: 720, arc: 0, cd: 0.78, dur: 300 }, // 南ゾンビのドロップ（4倍）
-  shotgun: { dmg: 60, range: 380, arc: 0.36, cd: 1.1, pellets: 6, dur: 120 }, // 南ゾンビ低確率。散弾6発x10
+  shotgun: { dmg: 60, range: 380, arc: 0.28, cd: 1.1, pellets: 6, dur: 120 }, // 南ゾンビ低確率。散弾6発x10
 };
 const WEAPON_NAMES = { knife: 'ナイフ', axe: '斧', rifle: 'ライフル', rifle2: 'ライフル×2',
   rifle3: 'ライフル×3', rifle4: 'ライフル×4', shotgun: 'ショットガン' };
@@ -88,7 +90,13 @@ const ARMOR = {};
     });
   }
 });
-const ARMOR_LOOT_RATE = 0.05; // 北・西・南の建物で防具が出る確率（約5%）
+const ARMOR_LOOT_RATE = 0.05; // 北・西・南の建物で防具が出る確率（約5%、物資とは別枠）
+const BUILDING_LOOT_RATE = 0.25; // 建物4つのうち1つくらいに物資がある
+// 物資がある場合の種類の割合（食糧・飲み物で50%）
+const BUILDING_LOOT_KINDS = [['food', 0.25], ['drink', 0.25], ['medkit', 0.30],
+  ['ammo', 0.10], ['axe', 0.07], ['rifle', 0.03]];
+const REGIONAL_RIFLE_RATES = { north: 0.04, west: 0.03, south: 0.02 }; // 強化ライフルのドロップ率
+const SHOTGUN_DROP_RATE = 0.01; // 南ゾンビのショットガンドロップ率
 const BUILD_COST = {
   wall:     { wood: 4, stone: 0, hp: 220 },
   stonewall:{ wood: 0, stone: 3, hp: 500 }, // 石の壁: 木の壁より丈夫
@@ -118,38 +126,24 @@ const angDiff = (a, b) => {
 let nextId = 1;
 const uid = () => nextId++;
 
-// 建物の室内ルート抽選: 0〜2種類（重複なし）。ライフルは約4%の低確率。
-// 防具は北・西・南の街の建物だけに約5%で出る（その街の3種類×3部位から1つ）。中央の街には出ない。
+// 建物の室内ルート抽選: 25%の建物に物資が1種類だけある。
+// 種類は食糧25%・飲み物25%・医療キット30%・弾丸10%・斧7%・ライフル3%。
+// 防具は北・西・南の街の建物だけに約5%で、物資とは別枠で出る（中央には出ない）。
 function rollBuildingLoot(building, rnd) {
   const rand = rnd || Math.random;
-  const kinds = [['food',0.29],['drink',0.24],['ammo',0.23],['medkit',0.10],['rifle',0.04],['axe',0.10]];
-  const roll = rand();
-  let count = roll < 0.25 ? 0 : roll < 0.70 ? 1 : 2; // 空25% / 1種類45% / 2種類30%
-  let armorKey = null;
+  const loot = [];
+  const addLoot = (kind, amount) => loot.push({ id: uid(), kind, amount,
+    x: building.x + (rand() - 0.5) * (building.w - 110),
+    y: building.y + (rand() - 0.5) * (building.h - 110), taken: false });
+  if (rand() < BUILDING_LOOT_RATE) {
+    let r = rand(), kind = BUILDING_LOOT_KINDS[BUILDING_LOOT_KINDS.length - 1][0];
+    for (const [k, w] of BUILDING_LOOT_KINDS) { r -= w; if (r < 0) { kind = k; break; } }
+    const amount = ['food', 'drink', 'ammo'].includes(kind) ? 1 + Math.floor(rand() * 3) : 1;
+    addLoot(kind, amount);
+  }
   if (building.region && building.region !== 'center' && rand() < ARMOR_LOOT_RATE) {
     const candidates = Object.values(ARMOR).filter((a) => a.region === building.region);
-    armorKey = candidates[Math.floor(rand() * candidates.length)].key;
-    if (count === 0) count = 1;
-  }
-  const pool = kinds.slice();
-  const loot = [];
-  for (let i = 0; i < count; i++) {
-    let kind;
-    if (armorKey && i === 0) {
-      kind = armorKey;
-    } else {
-      const total = pool.reduce((a, [, w]) => a + w, 0);
-      let r = rand() * total, idx = 0;
-      kind = pool[0][0];
-      for (let j = 0; j < pool.length; j++) { r -= pool[j][1]; if (r <= 0) { kind = pool[j][0]; idx = j; break; } }
-      pool.splice(idx, 1); // 同じ種類を2枠にしない
-    }
-    const amount = kind === 'food' ? 1 + Math.floor(rand() * 3)
-      : kind === 'drink' ? 1 + Math.floor(rand() * 2)
-      : kind === 'ammo' ? 3 + Math.floor(rand() * 4) : 1;
-    loot.push({ id: uid(), kind, amount,
-      x: building.x + (rand() - 0.5) * (building.w - 110),
-      y: building.y + (rand() - 0.5) * (building.h - 110), taken: false });
+    addLoot(candidates[Math.floor(rand() * candidates.length)].key, 1);
   }
   building.loot = loot;
   return loot;
@@ -165,7 +159,7 @@ function regenerateBuildingLoot(room) {
 function generateWorld(seed) {
   const rnd = mulberry32(seed);
   const buildings = [], cars = [], resources = [], decor = [], roads = [];
-  const roadsY = [850, 1900, 2950], roadsX = [1400, 2400, 3400];
+  const roadsY = [950, 1900, 2850], roadsX = [1300, 2600, 3900]; // 規則正しい格子状の道路
   for (const region of Object.values(REGIONS)) {
     const { ox, oy } = region;
     const onRoad = (x, y, m) =>
@@ -176,37 +170,57 @@ function generateWorld(seed) {
       Math.hypot(ox + x - PLAZA.x, oy + y - PLAZA.y) < PLAZA.r + m;
     const nearTownCenter = (x, y, r) => region.key !== 'center' &&
       Math.hypot(x - TOWN_W / 2, y - TOWN_H / 2) < r;
+    const nearMerchant = (x, y, r) => region.key === 'center' &&
+      Math.hypot(ox + x - MERCHANT_POS.x, oy + y - MERCHANT_POS.y) < r;
+    // 扉の正面（南側）に物があって入れない、という配置を避ける
+    const blocksDoor = (x, y, pad = 0) => buildings.some((b) =>
+      Math.abs(ox + x - b.x) < DOOR_HALF + 34 + pad &&
+      oy + y > b.y + b.h / 2 - 24 - pad && oy + y < b.y + b.h / 2 + 150 + pad);
     for (const ry of roadsY) roads.push({ x: ox, y: oy + ry - 78, w: TOWN_W, h: 156 });
     for (const rx of roadsX) roads.push({ x: ox + rx - 78, y: oy, w: 156, h: TOWN_H });
-    let guard = 0, made = 0;
-    while (made < 22 && guard++ < 3000) {
-      const w = 230 + rnd() * 150, h = 190 + rnd() * 120;
-      const lx = 280 + rnd() * 3300, ly = 260 + rnd() * 3280;
-      if (onRoad(lx, ly, 60) || nearBase(lx, ly, 430) || inPlaza(lx, ly, 120) || nearTownCenter(lx, ly, 320)) continue;
-      const x = ox + lx, y = oy + ly;
-      if (buildings.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + 70 && Math.abs(b.y - y) < (b.h + h) / 2 + 70)) continue;
+    // 廃墟は道路に沿って格子状に規則正しく並べる。
+    // 街区（道路で区切られた4列×4行）ごとに2棟ずつ、同じ大きさ・同じ間隔で配置し、
+    // 南側の扉が道路側を向くよう街区の南寄りに置く。拠点・広場・商人の周りは空ける。
+    const BUILDING_W = 320, BUILDING_H = 230;
+    const candidates = [];
+    for (const by of [475, 1425, 2375, 3325]) {
+      for (const bx of [650, 1950, 3250, 4550]) {
+        for (const dx of [-300, 300]) {
+          const lx = bx + dx, ly = by + 180;
+          if (nearBase(lx, ly, 430) || inPlaza(lx, ly, 120) || nearMerchant(lx, ly, 300)) continue;
+          candidates.push({ lx, ly });
+        }
+      }
+    }
+    // 候補から22棟を均等に選ぶ（欠けても格子の並びは保たれる）
+    const chosen = [];
+    for (let i = 0; i < 22; i++) chosen.push(candidates[Math.round(i * (candidates.length - 1) / 21)]);
+    for (const { lx, ly } of chosen) {
+      const x = ox + lx, y = oy + ly, w = BUILDING_W, h = BUILDING_H;
       const building = { id: uid(), kind: 'building', x, y, w, h, region: region.key,
         seed: Math.floor(rnd() * 1e9), searched: false, loot: [], props: [] };
-      rollBuildingLoot(building, rnd); // 0〜2種類
+      rollBuildingLoot(building, rnd); // 25%の建物に物資1種類（+地域では防具5%別枠）
       const propKinds = ['shelf','table','bed','crate','sofa'];
       const propCount = 3 + Math.floor(rnd() * 2);
       for (let i = 0; i < propCount * 4 && building.props.length < propCount; i++) {
         const pw = 54 + rnd() * 42, ph = 30 + rnd() * 24;
         const px = x + (rnd() - 0.5) * (w - pw - 70);
         const py = y + (rnd() - 0.5) * (h - ph - 70);
-        if (Math.abs(px - x) < 70 && py > y + h / 2 - 110) continue;
+        if (Math.abs(px - x) < DOOR_HALF + 42 && py > y + h / 2 - 150) continue; // 扉への動線を塞がない
+        if (building.props.some((q) => Math.abs(q.x - px) < (q.w + pw) / 2 + 20 && Math.abs(q.y - py) < (q.h + ph) / 2 + 20)) continue; // 家具同士を重ねない
         if (building.loot.some((l) => Math.hypot(l.x - px, l.y - py) < 62)) continue;
         building.props.push({ kind: propKinds[Math.floor(rnd() * propKinds.length)], x: px, y: py, w: pw, h: ph, seed: Math.floor(rnd() * 1e9) });
       }
-      buildings.push(building); made++;
+      buildings.push(building);
     }
+    let guard = 0, made = 0;
     guard = 0; made = 0;
     while (made < 26 && guard++ < 2000) {
       const horizontal = rnd() < 0.6;
       let lx, ly;
       if (horizontal) { lx = 300 + rnd() * 3400; ly = roadsY[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); }
       else { lx = roadsX[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); ly = 300 + rnd() * 3200; }
-      if (nearBase(lx, ly, 260) || inPlaza(lx, ly, 40)) continue;
+      if (nearBase(lx, ly, 260) || nearMerchant(lx, ly, 240) || inPlaza(lx, ly, 40) || blocksDoor(lx, ly, 46)) continue;
       const x = ox + lx, y = oy + ly;
       if (cars.some((c) => Math.hypot(c.x - x, c.y - y) < 150)) continue;
       cars.push({ id: uid(), kind: 'car', x, y, w: horizontal ? 108 : 58, h: horizontal ? 58 : 108,
@@ -216,11 +230,13 @@ function generateWorld(seed) {
     }
     const addRes = (kind, n, hp) => {
       let g = 0, m2 = 0;
-      while (m2 < n && g++ < 3000) {
+      while (m2 < n && g++ < 7000) {
         const lx = 160 + rnd() * 3850, ly = 160 + rnd() * 3480;
-        if (onRoad(lx, ly, 10) || nearBase(lx, ly, 200) || inPlaza(lx, ly, 30)) continue;
+        if (onRoad(lx, ly, 10) || nearBase(lx, ly, 220) || nearMerchant(lx, ly, 230) || inPlaza(lx, ly, 30) || blocksDoor(lx, ly, 30)) continue;
         const x = ox + lx, y = oy + ly;
         if (buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 40 && Math.abs(b.y - y) < b.h / 2 + 40)) continue;
+        if (cars.some((c) => Math.abs(c.x - x) < c.w / 2 + 42 && Math.abs(c.y - y) < c.h / 2 + 42)) continue;
+        if (resources.some((r) => Math.hypot(r.x - x, r.y - y) < 56)) continue; // 資源同士が壁のように並ばない
         resources.push({ id: uid(), kind, x, y, hp, maxHp: hp, seed: Math.floor(rnd() * 1e9), respawn: 0 });
         m2++;
       }
@@ -233,9 +249,15 @@ function generateWorld(seed) {
     // 地域の小物
     const decorKind = { north: 'snow', west: 'bush', south: 'cactusDecor' }[region.key];
     if (decorKind) {
-      for (let i = 0; i < 40; i++) {
-        decor.push({ kind: decorKind, x: ox + 150 + rnd() * (TOWN_W - 300),
-          y: oy + 150 + rnd() * (TOWN_H - 300), seed: Math.floor(rnd() * 1e9) });
+      for (let i = 0, guard2 = 0; i < 40 && guard2++ < 600;) {
+        const lx = 150 + rnd() * (TOWN_W - 300), ly = 150 + rnd() * (TOWN_H - 300);
+        const x = ox + lx, y = oy + ly;
+        if (blocksDoor(lx, ly, 24) || nearMerchant(lx, ly, 220)) continue;
+        if (buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 34 && Math.abs(b.y - y) < b.h / 2 + 34)) continue;
+        if (cars.some((c) => Math.abs(c.x - x) < c.w / 2 + 36 && Math.abs(c.y - y) < c.h / 2 + 36)) continue;
+        if (resources.some((r) => Math.hypot(r.x - x, r.y - y) < 52)) continue;
+        decor.push({ kind: decorKind, x, y, seed: Math.floor(rnd() * 1e9) });
+        i++;
       }
     }
     if (region.key !== 'center') {
@@ -243,19 +265,27 @@ function generateWorld(seed) {
       const cx = ox + TOWN_W / 2, cy = oy + TOWN_H / 2;
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
-        decor.push({ kind: 'pillar', x: cx + Math.cos(a) * 240, y: cy + Math.sin(a) * 240, seed: i });
-        decor.push({ kind: 'lamp', x: cx + Math.cos(a + 0.52) * 170, y: cy + Math.sin(a + 0.52) * 170, seed: i });
+        for (const [kind, rr, aa] of [['pillar', 240, a], ['lamp', 170, a + 0.52]]) {
+          const x = cx + Math.cos(aa) * rr, y = cy + Math.sin(aa) * rr;
+          if (resources.some((r) => Math.hypot(r.x - x, r.y - y) < 54)) continue;
+          if (cars.some((c) => Math.abs(c.x - x) < c.w / 2 + 36 && Math.abs(c.y - y) < c.h / 2 + 36)) continue;
+          decor.push({ kind, x, y, seed: i });
+        }
       }
     }
   }
   // 街同士をつなぐ道（北-中央-南の縦道、西-中央の横道）
-  roads.push({ x: TOWN_W + 2400 - 78, y: 0, w: 156, h: WORLD.h });
+  roads.push({ x: TOWN_W + 2600 - 78, y: 0, w: 156, h: WORLD.h });
   roads.push({ x: 0, y: TOWN_H + 1900 - 78, w: TOWN_W * 2, h: 156 });
   // 広場の装飾
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
-    decor.push({ kind: 'pillar', x: PLAZA.x + Math.cos(a) * 520, y: PLAZA.y + Math.sin(a) * 520, seed: i });
-    decor.push({ kind: 'lamp', x: PLAZA.x + Math.cos(a + 0.39) * 400, y: PLAZA.y + Math.sin(a + 0.39) * 400, seed: i });
+    for (const [kind, rr, aa] of [['pillar', 520, a], ['lamp', 400, a + 0.39]]) {
+      const x = PLAZA.x + Math.cos(aa) * rr, y = PLAZA.y + Math.sin(aa) * rr;
+      if (resources.some((r) => Math.hypot(r.x - x, r.y - y) < 54)) continue;
+      if (cars.some((c) => Math.abs(c.x - x) < c.w / 2 + 36 && Math.abs(c.y - y) < c.h / 2 + 36)) continue;
+      decor.push({ kind, x, y, seed: i });
+    }
   }
   for (let i = 0; i < 14; i++) {
     const a = rnd() * Math.PI * 2, r = 180 + rnd() * 430;
@@ -280,9 +310,9 @@ function newPlayer(name, colorIdx) {
     id: uid(), name: String(name || 'プレイヤー').slice(0, 12) || 'プレイヤー',
     color: COLORS[colorIdx % COLORS.length],
     x: BASE_POS.x + (Math.random() * 120 - 60), y: BASE_POS.y + 130 + Math.random() * 60,
-    vx: 0, vy: 0, aim: 0, facing: 1, walkPhase: 0, moving: false,
+    vx: 0, vy: 0, aim: 0, facing: 1, dir: 'down', walkPhase: 0, moving: false,
     hp: PLAYER_MAX_HP, hunger: 100, thirst: 100, dead: false, respawnTimer: 0,
-    input: { dx: 0, dy: 0, aim: 0, dash: false },
+    input: { dx: 0, dy: 0, aim: 0, dash: false, targetId: null },
     weapon: 'knife', weaponId: null, attackCd: 0, hurtCd: 0,
     hotbar: ['knife', null, null, null, null], selectedSlot: 0,
     clientId: null, connected: true,
@@ -477,15 +507,16 @@ function pushFx(room, fx) { room.fx.push(fx); if (room.fx.length > 40) room.fx.s
 // ---- 敵 ----
 function spawnEnemy(room, kind, x, y, opts = {}) {
   const stats = {
-    zombie:   { hp: 60, speed: 70, dmg: 8, r: 20 }, // 昼70・夜85（プレイヤー143の半分程度）
-    skeleton: { hp: 45, speed: 92, dmg: 10, r: 18 }, // 少し速いがプレイヤーより遅い
-    boss:     { hp: 2600, speed: 48, dmg: 26, r: 52 },
+    zombie:   { hp: 60, speed: 70, dmg: 8, r: 17, hitR: 31 }, // 昼70・夜85。r=足元の衝突、hitR=弾が当たる体の幅
+    skeleton: { hp: 45, speed: 92, dmg: 10, r: 15, hitR: 28 },
+    boss:     { hp: 2600, speed: 48, dmg: 26, r: 50, hitR: 74 },
   }[kind];
   const mult = opts.mult || 1; // 地域ゾンビの強さ倍率（HPと攻撃力。速度は変えない）
   const e = {
     id: uid(), kind, x, y, hp: stats.hp * mult, maxHp: stats.hp * mult,
     region: opts.region || 'center', mult,
     speed: stats.speed * (0.95 + Math.random() * 0.1), dmg: stats.dmg * mult, r: stats.r * (1 + (mult - 1) * 0.12),
+    hitR: stats.hitR * (1 + (mult - 1) * 0.14), stuckT: 0, avoidT: 0, avoidA: 0,
     aim: 0, walkPhase: Math.random() * 6, attackCd: 0, hurtCd: 0, wanderA: Math.random() * Math.PI * 2, wanderT: 0,
     swingCd: 0, shockCd: 5, shockTele: 0, chasing: false, targetId: null, horde: false, state: 'wander',
   };
@@ -558,13 +589,13 @@ function staticSolidsFor(world) {
   if (world.staticSolids) return world.staticSolids;
   const list = [];
   for (const b of world.buildings) {
-    const t = 9; // 壁の半分の厚み。南壁中央に幅56の扉口を開ける
+    const t = 9; // 壁の半分の厚み。南壁中央に幅84の扉口を開ける
     list.push({ x: b.x, y: b.y - b.h / 2, hw: b.w / 2, hh: t });
     list.push({ x: b.x - b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
     list.push({ x: b.x + b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
-    const segW = (b.w / 2 - 28) / 2;
-    list.push({ x: b.x - 28 - segW, y: b.y + b.h / 2, hw: segW, hh: t });
-    list.push({ x: b.x + 28 + segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    const segW = (b.w / 2 - DOOR_HALF) / 2;
+    list.push({ x: b.x - DOOR_HALF - segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    list.push({ x: b.x + DOOR_HALF + segW, y: b.y + b.h / 2, hw: segW, hh: t });
     for (const pr of b.props || []) list.push({ x: pr.x, y: pr.y, hw: pr.w / 2, hh: pr.h / 2 });
   }
   for (const c of world.cars) list.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 });
@@ -583,67 +614,176 @@ function staticSolidsFor(world) {
   world.staticSolids = list;
   return list;
 }
-function solidsFor(room, isPlayer) {
+function solidsFor(room, isPlayer, forBullet = false) {
   const list = staticSolidsFor(room.world).slice();
-  for (const s of room.structures) {
-    if (s.kind === 'campfire') continue; // 焚き火は通れる
-    if (isPlayer && s.kind === 'gate') continue; // 門はプレイヤーだけ通れる（開いた見た目）
-    list.push({ x: s.x, y: s.y, hw: s.w / 2, hh: s.h / 2, struct: s });
+  for (const st of room.structures) {
+    if (st.kind === 'campfire') continue; // 焚き火は通れる・弾も通る
+    if (forBullet && st.kind === 'spike') continue; // 低い棘は弾を通す
+    if ((isPlayer || forBullet) && st.kind === 'gate') continue; // 開いた門はプレイヤーと弾が通れる
+    list.push({ x: st.x, y: st.y, hw: st.w / 2, hh: st.h / 2, struct: st });
   }
   return list;
 }
-function collide(room, ent, r, isPlayer) {
+// 円（ent）vs 円。押し出し方向が中心同士を結ぶ向きなので、斜めに当たっても沿って滑れる
+function resolveCircle(ent, r, cx, cy, cr) {
+  const dx = ent.x - cx, dy = ent.y - cy;
+  const d2 = dx * dx + dy * dy, rr = cr + r;
+  if (d2 >= rr * rr) return false;
+  const d = Math.sqrt(d2);
+  if (d > 0.01) { ent.x = cx + (dx / d) * rr; ent.y = cy + (dy / d) * rr; }
+  else ent.y = cy + rr;
+  return true;
+}
+// 円（ent）vs 矩形。最接近点から押し出すので角が丸くなり、壁沿いの斜め移動で滑れる。
+// 中心が矩形の中に入ってしまった場合は、移動軸の反対側へ戻す（壁をすり抜けない）。
+function resolveRect(ent, r, s, axis, dir) {
+  const cx = clamp(ent.x, s.x - s.hw, s.x + s.hw);
+  const cy = clamp(ent.y, s.y - s.hh, s.y + s.hh);
+  const dx = ent.x - cx, dy = ent.y - cy;
+  const d2 = dx * dx + dy * dy;
+  if (d2 > 0.0001) {
+    if (d2 >= r * r) return false;
+    const d = Math.sqrt(d2);
+    ent.x = cx + (dx / d) * r;
+    ent.y = cy + (dy / d) * r;
+    return true;
+  }
+  if (axis === 'x' && dir) ent.x = s.x - Math.sign(dir) * (s.hw + r);
+  else if (axis === 'y' && dir) ent.y = s.y - Math.sign(dir) * (s.hh + r);
+  else {
+    const pushL = ent.x - (s.x - s.hw - r), pushR = (s.x + s.hw + r) - ent.x;
+    const pushU = ent.y - (s.y - s.hh - r), pushD = (s.y + s.hh + r) - ent.y;
+    const m = Math.min(pushL, pushR, pushU, pushD);
+    if (m === pushL) ent.x = s.x - s.hw - r;
+    else if (m === pushR) ent.x = s.x + s.hw + r;
+    else if (m === pushU) ent.y = s.y - s.hh - r;
+    else ent.y = s.y + s.hh + r;
+  }
+  return true;
+}
+function collide(room, ent, r, isPlayer, axis = null, dir = 0, solids = null) {
   ent.x = clamp(ent.x, r, WORLD.w - r);
   ent.y = clamp(ent.y, r, WORLD.h - r);
-  // 噴水
-  const fd = Math.hypot(ent.x - PLAZA.x, ent.y - PLAZA.y);
-  if (fd < 95 + r && fd > 0.01) {
-    ent.x = PLAZA.x + ((ent.x - PLAZA.x) / fd) * (95 + r);
-    ent.y = PLAZA.y + ((ent.y - PLAZA.y) / fd) * (95 + r);
-  }
-  // 拠点コア
-  const bd = Math.hypot(ent.x - BASE_POS.x, ent.y - BASE_POS.y);
-  if (bd < 46 + r && bd > 0.01) {
-    ent.x = BASE_POS.x + ((ent.x - BASE_POS.x) / bd) * (46 + r);
-    ent.y = BASE_POS.y + ((ent.y - BASE_POS.y) / bd) * (46 + r);
-  }
-  for (const s of solidsFor(room, isPlayer)) {
-    if (s.res && s.res.hp <= 0) continue; // 倒れた資源（切り株など）は通れる
-    const dx = ent.x - s.x, dy = ent.y - s.y;
-    if (s.cr) { // 円判定（木の幹・岩・石柱など）
-      const d = Math.hypot(dx, dy);
-      if (d < s.cr + r && d > 0.01) {
-        ent.x = s.x + (dx / d) * (s.cr + r);
-        ent.y = s.y + (dy / d) * (s.cr + r);
+  const list = solids || solidsFor(room, isPlayer);
+  // 複数の物に挟まれた角でも抜けられるよう、数回繰り返して解決する
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    if (resolveCircle(ent, r, PLAZA.x, PLAZA.y, 95)) moved = true; // 噴水
+    if (resolveCircle(ent, r, BASE_POS.x, BASE_POS.y, 46)) moved = true; // 拠点コア
+    for (const s of list) {
+      if (s.res && s.res.hp <= 0) continue; // 倒れた資源（切り株など）は通れる
+      const dx = ent.x - s.x, dy = ent.y - s.y;
+      if (s.cr) {
+        if (Math.abs(dx) > s.cr + r || Math.abs(dy) > s.cr + r) continue;
+        if (resolveCircle(ent, r, s.x, s.y, s.cr)) moved = true;
+      } else {
+        if (Math.abs(dx) > s.hw + r || Math.abs(dy) > s.hh + r) continue;
+        if (resolveRect(ent, r, s, axis, dir)) moved = true;
       }
-      continue;
     }
-    if (Math.abs(dx) < s.hw + r && Math.abs(dy) < s.hh + r) {
-      const pushX = s.hw + r - Math.abs(dx), pushY = s.hh + r - Math.abs(dy);
-      if (pushX < pushY) ent.x = s.x + Math.sign(dx || 1) * (s.hw + r);
-      else ent.y = s.y + Math.sign(dy || 1) * (s.hh + r);
-    }
+    ent.x = clamp(ent.x, r, WORLD.w - r);
+    ent.y = clamp(ent.y, r, WORLD.h - r);
+    if (!moved) break;
   }
 }
-function segmentBlocked(room, a, b) {
-  // 噴水または壁が間にあるか（衝撃波回避用）
-  const steps = 24;
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
-    if (Math.hypot(x - PLAZA.x, y - PLAZA.y) < 95) return true;
-    for (const s of room.structures) {
-      if (s.kind === 'campfire') continue;
-      if (Math.abs(x - s.x) < s.w / 2 && Math.abs(y - s.y) < s.h / 2) return true;
-    }
-    for (const bl of room.world.buildings) {
-      if (Math.abs(x - bl.x) < bl.w / 2 && Math.abs(y - bl.y) < bl.h / 2) return true;
-    }
+// 軸分離＋細かい刻みで移動する。壁に斜めに当たっても沿って滑り、角で引っかからない。
+function moveEntity(room, ent, mx, my, r, isPlayer) {
+  const solids = solidsFor(room, isPlayer);
+  const startX = ent.x, startY = ent.y;
+  const steps = Math.max(1, Math.min(8, Math.ceil(Math.max(Math.abs(mx), Math.abs(my)) / 6)));
+  for (let i = 0; i < steps; i++) {
+    if (mx) { ent.x += mx / steps; collide(room, ent, r, isPlayer, 'x', mx, solids); }
+    if (my) { ent.y += my / steps; collide(room, ent, r, isPlayer, 'y', my, solids); }
   }
-  return false;
+  if (!mx && !my) collide(room, ent, r, isPlayer, null, 0, solids);
+  const actualX = ent.x - startX, actualY = ent.y - startY;
+  return {
+    x: actualX, y: actualY,
+    blockedX: !!mx && Math.abs(actualX) < Math.abs(mx) * 0.35,
+    blockedY: !!my && Math.abs(actualY) < Math.abs(my) * 0.35,
+  };
+}
+// ---- 弾の線分判定（すり抜け防止） ----
+function segmentCircleT(x1, y1, x2, y2, cx, cy, r) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const fx = x1 - cx, fy = y1 - cy;
+  const a = dx * dx + dy * dy;
+  if (a < 0.0001) return null;
+  const b = 2 * (fx * dx + fy * dy);
+  const c = fx * fx + fy * fy - r * r;
+  if (c <= 0) return 0; // 始点が円の中
+  const disc = b * b - 4 * a * c;
+  if (disc < 0) return null;
+  const t = (-b - Math.sqrt(disc)) / (2 * a);
+  return t >= 0 && t <= 1 ? t : null;
+}
+function segmentRectT(x1, y1, x2, y2, s) {
+  const dx = x2 - x1, dy = y2 - y1;
+  let tMin = 0, tMax = 1;
+  for (const [p, d, lo, hi] of [[x1, dx, s.x - s.hw, s.x + s.hw], [y1, dy, s.y - s.hh, s.y + s.hh]]) {
+    if (Math.abs(d) < 0.0001) { if (p < lo || p > hi) return null; continue; }
+    let t1 = (lo - p) / d, t2 = (hi - p) / d;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1); tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+  return tMin;
+}
+// 弾が最初に当たる障害物までの距離。見えない判定で消えないよう、判定は見た目より少し小さくする。
+function bulletObstacleDist(room, x1, y1, x2, y2, ignoreStructId = null) {
+  const len = Math.hypot(x2 - x1, y2 - y1);
+  if (len < 0.01) return Infinity;
+  let best = Infinity;
+  const consider = (t) => {
+    if (t == null) return;
+    const d = t * len;
+    if (d > 18 && d < best) best = d; // 銃口付近の物では即消えない
+  };
+  consider(segmentCircleT(x1, y1, x2, y2, PLAZA.x, PLAZA.y, 88)); // 噴水
+  consider(segmentCircleT(x1, y1, x2, y2, BASE_POS.x, BASE_POS.y, 42)); // 拠点コア
+  for (const s of solidsFor(room, true, true)) {
+    if (s.res && s.res.hp <= 0) continue;
+    if (ignoreStructId && s.struct && s.struct.id === ignoreStructId) continue;
+    if (s.cr) consider(segmentCircleT(x1, y1, x2, y2, s.x, s.y, s.cr * 0.85));
+    else consider(segmentRectT(x1, y1, x2, y2,
+      { x: s.x, y: s.y, hw: Math.max(1, s.hw - 2), hh: Math.max(1, s.hh - 2) }));
+  }
+  return best;
+}
+// 1発の弾道: 敵（体の幅 hitR）と障害物のどちらが先かを線分で判定する
+function raycastShot(room, ox, oy, angle, range) {
+  const ex = ox + Math.cos(angle) * range, ey = oy + Math.sin(angle) * range;
+  const obstacleDist = bulletObstacleDist(room, ox, oy, ex, ey);
+  let best = null, bestDist = Infinity;
+  for (const e of room.enemies) {
+    if (e.dead) continue;
+    const t = segmentCircleT(ox, oy, ex, ey, e.x, e.y, e.hitR || e.r + 10);
+    if (t == null) continue;
+    const d = t * range;
+    if (d < bestDist) { best = e; bestDist = d; }
+  }
+  if (best && bestDist <= obstacleDist + 2) {
+    const d = Math.min(range, bestDist + (best.hitR || 24) * 0.55);
+    return { enemy: best, dist: bestDist, endX: ox + Math.cos(angle) * d, endY: oy + Math.sin(angle) * d };
+  }
+  const d = Math.min(range, obstacleDist);
+  return { enemy: null, dist: d, endX: ox + Math.cos(angle) * d, endY: oy + Math.sin(angle) * d };
+}
+function segmentBlocked(room, a, b) {
+  // 噴水または壁が間にあるか（衝撃波回避用）。線分判定で取りこぼさない。
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  return bulletObstacleDist(room, a.x, a.y, b.x, b.y) < len - 6;
 }
 
 // ---- アクション ----
+// 地域ゾンビの武器ドロップ抽選: 強化ライフル 北4%・西3%・南2%、南はショットガン1%
+function rollRegionalDrops(region, rnd) {
+  const rand = rnd || Math.random;
+  return {
+    rifle: rand() < (REGIONAL_RIFLE_RATES[region] || 0),
+    shotgun: region === 'south' && rand() < SHOTGUN_DROP_RATE,
+  };
+}
 function addDrop(room, kind, amount, x, y) {
   room.drops.push({ id: uid(), kind, amount, x: x + Math.random() * 30 - 15, y: y + Math.random() * 30 - 15 });
 }
@@ -661,16 +801,32 @@ function damageEnemy(room, e, dmg, fromPlayer) {
     } else {
       addDrop(room, 'food', 1, e.x, e.y); // ゾンビは食べ物を1個落とす（弾丸は落とさない）
       if (e.region && e.region !== 'center') {
-        // 強化ライフル8%（北x2/西x3/南x4）、南はショットガン3%
-        if (room.forceDrop || Math.random() < 0.08) addDrop(room, 'rifle' + e.mult, 1, e.x, e.y);
-        if (e.region === 'south' && (room.forceDrop || Math.random() < 0.03)) addDrop(room, 'shotgun', 1, e.x, e.y);
+        // 強化ライフル 北4%・西3%・南2%、南はショットガン1%（食べ物ドロップとは別枠）
+        const drops = room.forceDrop ? { rifle: true, shotgun: e.region === 'south' }
+          : rollRegionalDrops(e.region);
+        if (drops.rifle) addDrop(room, 'rifle' + e.mult, 1, e.x, e.y);
+        if (drops.shotgun) addDrop(room, 'shotgun', 1, e.x, e.y);
         room.forceDrop = false;
       }
       if (Math.random() < 0.12) addDrop(room, 'drink', 1, e.x, e.y);
     }
   }
 }
-function playerAttack(room, p) {
+// 自動照準で狙った敵が指定されていれば、サーバーの現在位置へ照準を合わせ直す。
+// クライアント表示（補間・予測）とサーバー位置のずれで弾が外れるのを防ぐ。
+function assistedAim(room, p, w, targetId) {
+  const aim = p.input.aim;
+  const id = targetId != null ? targetId : p.input.targetId;
+  if (id == null) return aim;
+  const e = room.enemies.find((en) => en.id === id && !en.dead);
+  if (!e) return aim;
+  const d = dist(p, e);
+  if (d > w.range + 70) return aim;
+  const toEnemy = Math.atan2(e.y - p.y, e.x - p.x);
+  if (Math.abs(angDiff(toEnemy, aim)) > 0.5) return aim; // 大きく違う方向は補正しない
+  return toEnemy;
+}
+function playerAttack(room, p, targetId = null) {
   if (p.dead || room.over || p.attackCd > 0) return;
   const weaponKey = p.weapon;
   const w = WEAPONS[weaponKey] || WEAPONS.bare;
@@ -679,7 +835,7 @@ function playerAttack(room, p) {
     p.inv.ammo--;
   }
   p.attackCd = w.cd;
-  const aim = p.input.aim;
+  const aim = assistedAim(room, p, w, targetId);
   p.aim = aim;
   pushFx(room, { type: 'swing', x: Math.round(p.x), y: Math.round(p.y), aim: +aim.toFixed(2), weapon: weaponKey, pid: p.id });
   let hitSomething = false;
@@ -689,19 +845,10 @@ function playerAttack(room, p) {
     const pelletDmg = pellets > 1 ? w.dmg / pellets : w.dmg;
     for (let i = 0; i < pellets; i++) {
       const a = aim + (pellets > 1 ? (i / (pellets - 1) - 0.5) * w.arc : 0);
-      let best = null, bestT = Infinity;
-      for (const e of room.enemies) {
-        if (e.dead) continue;
-        const dx = e.x - p.x, dy = e.y - p.y;
-        const t = dx * Math.cos(a) + dy * Math.sin(a);
-        if (t < 0 || t > w.range) continue;
-        const perp = Math.abs(-dx * Math.sin(a) + dy * Math.cos(a));
-        if (perp < e.r + 8 && t < bestT) { best = e; bestT = t; }
-      }
-      const endX = p.x + Math.cos(a) * (best ? bestT : w.range);
-      const endY = p.y + Math.sin(a) * (best ? bestT : w.range);
-      pushFx(room, { type: 'shot', x: Math.round(p.x), y: Math.round(p.y), x2: Math.round(endX), y2: Math.round(endY) });
-      if (best) { damageEnemy(room, best, pelletDmg, p); hitSomething = true; }
+      const shot = raycastShot(room, p.x, p.y, a, w.range);
+      pushFx(room, { type: 'shot', x: Math.round(p.x), y: Math.round(p.y),
+        x2: Math.round(shot.endX), y2: Math.round(shot.endY) });
+      if (shot.enemy) { damageEnemy(room, shot.enemy, pelletDmg, p); hitSomething = true; }
     }
   } else {
     for (const e of room.enemies) {
@@ -709,7 +856,7 @@ function playerAttack(room, p) {
       const d = dist(p, e);
       if (d < w.range + e.r && Math.abs(angDiff(Math.atan2(e.y - p.y, e.x - p.x), aim)) < w.arc / 2) {
         damageEnemy(room, e, w.dmg, p);
-        e.x += Math.cos(aim) * 14; e.y += Math.sin(aim) * 14;
+        moveEntity(room, e, Math.cos(aim) * 14, Math.sin(aim) * 14, e.r, false); // ノックバックも壁で止まる
         hitSomething = true;
       }
     }
@@ -826,12 +973,40 @@ function playerBuild(room, p, kind, vertical) {
     pushFx(room, { type: 'msg', to: p.id, text: 'そこには建てられない' });
     return;
   }
-  p.inv.wood -= cost.wood; p.inv.stone -= cost.stone;
   const horiz = !vertical;
+  const bw = kind === 'campfire' || kind === 'turret' ? 52 : (horiz ? 96 : 34);
+  const bh = kind === 'campfire' || kind === 'turret' ? 52 : (horiz ? 34 : 96);
+  // 人や物に重ねて建てて閉じ込めない（重なる場合は素材を消費せず拒否）
+  const rect = { x, y, hw: bw / 2, hh: bh / 2 };
+  const circleHitsRect = (cx, cy, cr) => {
+    const nx = clamp(cx, x - rect.hw, x + rect.hw), ny = clamp(cy, y - rect.hh, y + rect.hh);
+    return Math.hypot(cx - nx, cy - ny) < cr;
+  };
+  let overlaps = false;
+  for (const q of room.players.values()) if (!q.dead && circleHitsRect(q.x, q.y, PLAYER_RADIUS + 3)) overlaps = true;
+  for (const e of room.enemies) if (!e.dead && circleHitsRect(e.x, e.y, e.r + 3)) overlaps = true;
+  if (!overlaps) {
+    for (const sd of solidsFor(room, true)) {
+      if (sd.res && sd.res.hp <= 0) continue;
+      // 建築物同士の重なりは角を作る場合があるので許す。ただし門と壁が重なると
+      // 通れるはずの門が塞がるので、その組み合わせだけ拒否する。
+      if (sd.struct) {
+        const gateClash = (kind === 'gate') !== (sd.struct.kind === 'gate');
+        if (gateClash && Math.abs(sd.x - x) < sd.hw + rect.hw - 2 &&
+            Math.abs(sd.y - y) < sd.hh + rect.hh - 2) { overlaps = true; break; }
+        continue;
+      }
+      if (sd.cr) { if (circleHitsRect(sd.x, sd.y, sd.cr - 2)) { overlaps = true; break; } }
+      else if (Math.abs(sd.x - x) < sd.hw + rect.hw - 2 && Math.abs(sd.y - y) < sd.hh + rect.hh - 2) { overlaps = true; break; }
+    }
+  }
+  if (overlaps) {
+    pushFx(room, { type: 'msg', to: p.id, text: 'そこには建てられない（重なっている）' });
+    return;
+  }
+  p.inv.wood -= cost.wood; p.inv.stone -= cost.stone;
   room.structures.push({
-    id: uid(), kind, x, y,
-    w: kind === 'campfire' || kind === 'turret' ? 52 : (horiz ? 96 : 34),
-    h: kind === 'campfire' || kind === 'turret' ? 52 : (horiz ? 34 : 96),
+    id: uid(), kind, x, y, w: bw, h: bh,
     hp: cost.hp, maxHp: cost.hp, cd: 0, vertical: !!vertical,
   });
   pushFx(room, { type: 'msg', to: p.id, text: '建築した！' });
@@ -896,17 +1071,18 @@ function tickRoom(room, dt) {
       continue;
     }
     const { dx, dy, dash } = p.input;
-    const len = Math.hypot(dx, dy);
-    p.moving = len > 0.1;
+    p.moving = dx !== 0 || dy !== 0; // 入力は4方向のみ（斜めなし）
     if (p.moving) {
       const sp = PLAYER_SPEED * (dash ? 1.45 : 1);
-      p.x += (dx / Math.max(1, len)) * sp * dt * Math.min(1, len);
-      p.y += (dy / Math.max(1, len)) * sp * dt * Math.min(1, len);
+      // 等速で直線移動（青鬼風）。壁沿い・角では軸分離の衝突解決で引っかからない
+      moveEntity(room, p, dx * sp * dt, dy * sp * dt, PLAYER_RADIUS, true);
       p.walkPhase += dt * (dash ? 11 : 7.5);
-      if (Math.abs(dx) > 0.1) p.facing = dx > 0 ? 1 : -1;
+      p.dir = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up';
+      if (dx !== 0) p.facing = dx > 0 ? 1 : -1;
+    } else {
+      collide(room, p, PLAYER_RADIUS, true);
     }
     p.aim = p.input.aim;
-    collide(room, p, 18, true);
     // 空腹・渇き・回復
     p.hunger = clamp(p.hunger - dt * (100 / 620) * (dash && p.moving ? 1.5 : 1), 0, 100);
     p.thirst = clamp(p.thirst - dt * (100 / 500), 0, 100);
@@ -973,14 +1149,18 @@ function tickRoom(room, dt) {
   for (const s of room.structures) {
     s.cd = Math.max(0, (s.cd || 0) - dt);
     if (s.kind === 'turret' && s.cd <= 0) {
+      // 見えている敵だけ撃つ（壁の向こうの敵を撃って弾が消えたように見せない）
       let best = null, bestD = 340;
       for (const e of room.enemies) {
         if (e.dead) continue;
         const d = dist(s, e);
-        if (d < bestD) { best = e; bestD = d; }
+        if (d >= bestD) continue;
+        if (bulletObstacleDist(room, s.x, s.y, e.x, e.y, s.id) < d - 12) continue;
+        best = e; bestD = d;
       }
       if (best) {
         s.cd = 0.7;
+        s.aim = Math.atan2(best.y - s.y, best.x - s.x);
         pushFx(room, { type: 'shot', x: Math.round(s.x), y: Math.round(s.y - 18), x2: Math.round(best.x), y2: Math.round(best.y) });
         damageEnemy(room, best, 14, null);
       }
@@ -1127,17 +1307,34 @@ function tickRoom(room, dt) {
       }
     }
 
-    // 移動（歩行アニメは速度に比例）
+    // 移動（歩行アニメは実際に動いた距離に比例）。壁沿いに滑り、詰まったら回り込む。
     if (dTarget > stopDist && !structTarget && moveSpeed > 0) {
       const a = Math.atan2(ty - e.y, tx - e.x);
-      e.aim = a;
-      e.x += Math.cos(a) * moveSpeed * dt;
-      e.y += Math.sin(a) * moveSpeed * dt;
-      e.walkPhase += dt * moveSpeed / 11;
+      let moveA = a;
+      if (e.avoidT > 0) { e.avoidT -= dt; moveA = e.avoidA; }
+      e.aim = moveA;
+      const expected = moveSpeed * dt;
+      const res = moveEntity(room, e, Math.cos(moveA) * expected, Math.sin(moveA) * expected, e.r, false);
+      const actual = Math.hypot(res.x, res.y);
+      e.walkPhase += actual / 11;
+      if (actual < expected * 0.35 && dTarget > stopDist + 14) {
+        e.stuckT = (e.stuckT || 0) + dt;
+        if (e.stuckT > 0.35 && e.avoidT <= 0) {
+          // 進路の左右どちらかへ回り込む（個体ごとに方向を固定して震えない）
+          const side = e.id % 2 === 0 ? 1 : -1;
+          e.avoidA = a + side * 1.15;
+          e.avoidT = 0.65;
+          e.stuckT = 0;
+        }
+      } else {
+        e.stuckT = Math.max(0, (e.stuckT || 0) - dt * 2);
+      }
     } else if (target && e.chasing) {
       e.aim = Math.atan2(target.y - e.y, target.x - e.x);
+      collide(room, e, e.r, false);
+    } else {
+      collide(room, e, e.r, false);
     }
-    collide(room, e, e.r, false);
   }
   room.enemies = room.enemies.filter((e) => !e.dead);
 }
@@ -1164,7 +1361,7 @@ function snapshot(room) {
     over: room.over, victory: room.victory,
     players: [...room.players.values()].filter((p) => p.connected).map((p) => ({
       id: p.id, name: p.name, color: p.color,
-      x: Math.round(p.x), y: Math.round(p.y), aim: +p.aim.toFixed(2), facing: p.facing,
+      x: Math.round(p.x), y: Math.round(p.y), aim: +p.aim.toFixed(2), facing: p.facing, dir: p.dir,
       walk: +p.walkPhase.toFixed(1), moving: p.moving, dead: p.dead,
       hp: Math.ceil(p.hp), hunger: Math.round(p.hunger), thirst: Math.round(p.thirst),
       weapon: p.weapon, weaponId: p.weaponId, hurt: p.hurtCd > 0, inv: p.inv,
@@ -1178,14 +1375,17 @@ function snapshot(room) {
       hp: Math.ceil(e.hp), maxHp: e.maxHp, aim: +e.aim.toFixed(2),
       walk: +e.walkPhase.toFixed(1), hurt: e.hurtCd > 0, shockTele: e.shockTele > 0,
       state: e.state, chasing: !!e.chasing, speed: Math.round(e.speed), region: e.region, mult: e.mult, dmg: Math.round(e.dmg),
+      r: Math.round(e.r), hitR: Math.round(e.hitR || e.r + 10),
     })),
     drops: room.drops.map((d) => ({ id: d.id, kind: d.kind, amount: d.amount, x: Math.round(d.x), y: Math.round(d.y) })),
     structures: room.structures.map((s) => ({ id: s.id, kind: s.kind, x: Math.round(s.x), y: Math.round(s.y),
-      w: s.w, h: s.h, hp: Math.ceil(s.hp), maxHp: s.maxHp })),
+      w: s.w, h: s.h, hp: Math.ceil(s.hp), maxHp: s.maxHp, aim: +(s.aim || 0).toFixed(2) })),
     searched: room.world.cars.filter((s) => s.searched).map((s) => s.id),
     lootTaken: room.world.buildings.flatMap((b) => (b.loot || []).filter((l) => l.taken).map((l) => l.id)),
     zombieCap: zombieCap(room),
-    lootRates: { buildingRifle: 0.04, carRifle: 0, regionalRifle: 0.08, shotgun: 0.03, buildingArmor: ARMOR_LOOT_RATE },
+    lootRates: { buildingLoot: BUILDING_LOOT_RATE, buildingKinds: Object.fromEntries(BUILDING_LOOT_KINDS),
+      buildingRifle: 0.03, carRifle: 0, regionalRifle: REGIONAL_RIFLE_RATES,
+      shotgun: SHOTGUN_DROP_RATE, buildingArmor: ARMOR_LOOT_RATE },
     armorCatalog: Object.values(ARMOR),
     resDown: room.world.resources.filter((r) => r.hp <= 0).map((r) => r.id),
     events: room.events.splice(0),
@@ -1235,7 +1435,7 @@ wss.on('connection', (ws) => {
       player = existing;
       if (player.ws && player.ws !== ws) { try { player.ws.close(); } catch {} }
       player.ws = ws; player.connected = true;
-      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false };
+      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false, targetId: null };
       if (name) player.name = String(name).slice(0, 12) || player.name;
       sendWorld(room, player);
       pushEvent(room, `${player.name} が再参加した`);
@@ -1269,11 +1469,15 @@ wss.on('connection', (ws) => {
 
     switch (msg.t) {
       case 'input': {
-        const dx = clamp(Number(msg.dx) || 0, -1, 1), dy = clamp(Number(msg.dy) || 0, -1, 1);
-        player.input = { dx, dy, aim: Number(msg.aim) || 0, dash: !!msg.dash };
+        // 青鬼風の4方向移動: 斜め入力は大きい軸だけを採用して直線移動にする
+        let dx = clamp(Number(msg.dx) || 0, -1, 1), dy = clamp(Number(msg.dy) || 0, -1, 1);
+        if (Math.abs(dx) >= Math.abs(dy)) { dx = Math.sign(dx); dy = 0; }
+        else { dy = Math.sign(dy); dx = 0; }
+        player.input = { dx, dy, aim: Number(msg.aim) || 0, dash: !!msg.dash,
+          targetId: Number.isFinite(Number(msg.targetId)) && msg.targetId != null ? Number(msg.targetId) : null };
         break;
       }
-      case 'attack': playerAttack(room, player); break;
+      case 'attack': playerAttack(room, player, msg.targetId != null ? Number(msg.targetId) : null); break;
       case 'interact': playerInteract(room, player); break;
       case 'use': playerUse(room, player, String(msg.item || '')); break;
       case 'trade': playerTrade(room, player, String(msg.what || '')); break;
@@ -1348,19 +1552,52 @@ wss.on('connection', (ws) => {
         if (msg.action === 'lootSample') {
           const rnd = mulberry32(12345); const res = {};
           for (const region of ['center', 'north', 'west', 'south']) {
-            let armor = 0; const kinds = {};
-            for (let i = 0; i < 2000; i++) {
-              const b = { x: 0, y: 0, w: 300, h: 300, region, loot: [] };
+            let armor = 0, supply = 0; const kinds = {}, supplyKinds = {};
+            for (let i = 0; i < 4000; i++) {
+              const b = { x: 0, y: 0, w: 320, h: 230, region, loot: [] };
               rollBuildingLoot(b, rnd);
-              for (const l of b.loot) if (ARMOR[l.kind]) { armor++; kinds[l.kind] = (kinds[l.kind] || 0) + 1; }
+              for (const l of b.loot) {
+                if (ARMOR[l.kind]) { armor++; kinds[l.kind] = (kinds[l.kind] || 0) + 1; }
+                else { supply++; supplyKinds[l.kind] = (supplyKinds[l.kind] || 0) + 1; }
+              }
             }
-            res[region] = { armor, kinds };
+            res[region] = { armor, kinds, supply, supplyKinds };
           }
           pushFx(room, { type: 'msg', to: player.id, text: 'LOOTSAMPLE:' + JSON.stringify(res) });
+        }
+        if (msg.action === 'dropSample') {
+          const rnd = mulberry32(67890); const res = {};
+          for (const region of ['north', 'west', 'south']) {
+            let rifle = 0, shotgun = 0;
+            for (let i = 0; i < 20000; i++) {
+              const d = rollRegionalDrops(region, rnd);
+              if (d.rifle) rifle++;
+              if (d.shotgun) shotgun++;
+            }
+            res[region] = { rifle, shotgun };
+          }
+          pushFx(room, { type: 'msg', to: player.id, text: 'DROPSAMPLE:' + JSON.stringify(res) });
         }
         if (msg.action === 'forceDrop') room.forceDrop = true;
         if (msg.action === 'giveBerry') player.inv.berry += Number(msg.n) || 5;
         if (msg.action === 'clearEnemies') room.enemies = room.enemies.filter((e) => e.kind === 'boss');
+        if (msg.action === 'clearStructures') room.structures = [];
+        if (msg.action === 'spawnTurret') room.structures.push({ id: uid(), kind: 'turret',
+          x: Number(msg.x) || player.x, y: Number(msg.y) || player.y, w: 52, h: 52, hp: 200, maxHp: 200, cd: 0, aim: 0 });
+        if (msg.action === 'giveAmmo') player.inv.ammo += Number(msg.n) || 30;
+        if (msg.action === 'spawnStructure') { const kind = String(msg.kind || 'wall');
+          const vertical = !!msg.vertical;
+          room.structures.push({ id: uid(), kind, x: Number(msg.x) || player.x, y: Number(msg.y) || player.y,
+            w: kind === 'campfire' || kind === 'turret' ? 52 : (vertical ? 34 : 96),
+            h: kind === 'campfire' || kind === 'turret' ? 52 : (vertical ? 96 : 34),
+            hp: (BUILD_COST[kind] || {}).hp || 200, maxHp: (BUILD_COST[kind] || {}).hp || 200, cd: 0, aim: 0 }); }
+        if (msg.action === 'clearArea') { const cx = Number(msg.x) || player.x, cy = Number(msg.y) || player.y;
+          const rr = Number(msg.r) || 500;
+          room.world.buildings = room.world.buildings.filter((b) => Math.hypot(b.x - cx, b.y - cy) > rr);
+          room.world.cars = room.world.cars.filter((c) => Math.hypot(c.x - cx, c.y - cy) > rr);
+          room.world.resources = room.world.resources.filter((r) => Math.hypot(r.x - cx, r.y - cy) > rr);
+          room.world.decor = (room.world.decor || []).filter((d) => Math.hypot(d.x - cx, d.y - cy) > rr);
+          room.world.staticSolids = null; }
         break;
       }
       case 'ping': send(ws, { t: 'pong' }); break;
@@ -1371,7 +1608,7 @@ wss.on('connection', (ws) => {
     if (room && player && player.ws === ws) {
       player.connected = false;
       player.ws = null;
-      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false };
+      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false, targetId: null };
       pushEvent(room, `${player.name} が退出した`);
       if (![...room.players.values()].some((q) => q.connected)) room.emptySince = Date.now();
       broadcast(room);
