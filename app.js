@@ -44,14 +44,88 @@ function flushText() {
   tctx.globalAlpha = 1;
   textQueue.length = 0;
 }
-// DOM文字もスマホで読める大きさに（style.cssは変えずapp.jsから上書き）
+// シンプルな画面（写真風）: 常時表示は最小限。style.cssは変えずapp.jsから上書きする
 (function () {
-  const st = document.createElement('style'); st.id = 'readableTextStyle';
-  st.textContent = `#dayInfo{font-size:16px} #roomInfo{font-size:14px}
-    .barLabel,.barNum{font-size:13px} #eventLog{font-size:14px}
-    #toast{font-size:16px} #selectedName{font-size:15px}
-    .slot .sname{font-size:11px} .slot .count{font-size:13px}
-    .touchBtn{font-size:16px} .touchBtn.big{font-size:19px} .touchBtn.small{font-size:15px}
+  const st = document.createElement('style'); st.id = 'simpleUiStyle';
+  st.textContent = `
+    #game, #canvas { touch-action: none; }
+    /* 上部中央: HP・空腹・渇きのアイコン＋バーだけ */
+    #bars { left: 50%; transform: translateX(-50%); top: calc(8px + env(safe-area-inset-top));
+      width: auto; max-width: 96%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+    #bars .barRow { margin: 0; gap: 5px; background: rgba(0,0,0,.45); border-radius: 999px;
+      padding: 5px 10px 5px 7px; align-items: center; }
+    #bars .barLabel { width: auto; font-size: 15px; }
+    #bars .bar { flex: none; width: 62px; height: 10px; }
+    #bars .barNum { min-width: 0; font-size: 12px; font-weight: bold; }
+    #bars .barRow:nth-child(4) { display: none; }
+    #bars.showBase .barRow:nth-child(4) { display: flex; }
+    /* 上部右: 日数と時刻だけ。部屋コードは常時表示しない（開始時トーストのみ） */
+    #hudTop { left: auto; right: 12px; top: calc(8px + env(safe-area-inset-top)); }
+    #dayInfo { font-size: 15px; padding: 7px 14px; background: rgba(0,0,0,.5); }
+    #roomInfo { display: none; }
+    /* 回転ボタンは左上の小さなアイコンに */
+    #rotateBtnGame { position: absolute; left: 12px; top: calc(8px + env(safe-area-inset-top));
+      width: 44px; height: 44px; padding: 0; font-size: 20px; z-index: 6;
+      background: rgba(0,0,0,.45); border-radius: 50%; }
+    /* ミニマップは小さく隅に。タップで拡大 */
+    #minimap { top: calc(54px + env(safe-area-inset-top)); right: 12px; opacity: .9;
+      border-radius: 12px; cursor: pointer; }
+    #minimap.expanded { width: 240px !important; height: 160px !important; opacity: 1; z-index: 8; }
+    #eventLog { top: calc(60px + env(safe-area-inset-top)); left: 12px; font-size: 12px;
+      line-height: 1.5; max-width: 46vw; }
+    #eventLog div { background: rgba(0,0,0,.4); border-radius: 999px; padding: 2px 10px;
+      margin-bottom: 4px; width: fit-content; max-width: 100%; }
+    #toast { bottom: 176px; font-size: 15px; max-width: 94%; white-space: normal; text-align: center; }
+    /* 下部中央: 手持ち5マス＋鞄ボタン。アイテム名は一瞬だけ */
+    #hotbarWrap { bottom: calc(14px + env(safe-area-inset-bottom)); }
+    #selectedName { font-size: 14px; opacity: 0; transition: opacity .25s; pointer-events: none; }
+    #selectedName.show { opacity: 1; }
+    #hotbarRow { display: flex; gap: 6px; align-items: center; justify-content: center; }
+    #hotbar .slot { width: 54px; height: 54px; border-radius: 12px; touch-action: none; }
+    #hotbar .slot.selected { border-color: #ffd54f; box-shadow: 0 0 0 2px rgba(255,213,79,.55); }
+    .slot .sname { font-size: 10px; } .slot .count { font-size: 13px; }
+    /* フローティングスティック: 普段は左下に半透明、触った場所に出る */
+    #stickBase { width: 124px; height: 124px; left: 22px;
+      bottom: calc(92px + env(safe-area-inset-bottom));
+      background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.22);
+      opacity: .6; z-index: 6; pointer-events: none; }
+    #stickBase.active { opacity: 1; background: rgba(255,255,255,.1);
+      border-color: rgba(255,255,255,.45); }
+    #stickKnob { width: 52px; height: 52px; background: rgba(255,255,255,.4); }
+    .stickArrow { position: absolute; color: rgba(255,255,255,.55); font-size: 15px;
+      transform: translate(-50%,-50%); pointer-events: none; }
+    /* 右下: 大きな攻撃ボタン1つ＋文脈ボタン（必要なときだけ）＋建築アイコン */
+    #touchBtns { display: contents; }
+    .touchBtn { touch-action: none; user-select: none; -webkit-user-select: none; }
+    #btnAttack { position: absolute; right: calc(18px + env(safe-area-inset-right));
+      bottom: calc(88px + env(safe-area-inset-bottom)); width: 92px; height: 92px; z-index: 6;
+      font-size: 34px; line-height: 1; background: rgba(150,62,38,.78);
+      border-color: rgba(255,255,255,.4); }
+    #btnAttack .btnSub { display: block; font-size: 13px; margin-top: 2px; }
+    #btnAttack.held { filter: brightness(1.45); }
+    #btnInteract { position: absolute; right: calc(122px + env(safe-area-inset-right));
+      bottom: calc(104px + env(safe-area-inset-bottom)); width: 68px; height: 68px; z-index: 6;
+      font-size: 14px; background: rgba(46,94,52,.85); border-color: rgba(255,255,255,.45); }
+    #btnInteract.ctxHidden { display: none; }
+    #btnBuild { position: absolute; right: calc(24px + env(safe-area-inset-right));
+      bottom: calc(192px + env(safe-area-inset-bottom)); width: 52px; height: 52px; z-index: 6;
+      font-size: 24px; background: rgba(40,52,36,.65); }
+    #btnBag { width: 54px; height: 54px; border-radius: 12px; font-size: 26px;
+      background: rgba(90,64,32,.85); border: 2px solid #c9a86a; }
+    .bagClose { width: 44px !important; height: 44px !important; }
+    .panel .closePanel { min-height: 48px; font-size: 16px; }
+    @media (max-height: 500px) {
+      #hotbar .slot, #btnBag { width: 48px; height: 48px; }
+      #btnAttack { width: 84px; height: 84px; bottom: calc(78px + env(safe-area-inset-bottom)); }
+      #btnInteract { bottom: calc(92px + env(safe-area-inset-bottom)); }
+      #btnBuild { bottom: calc(172px + env(safe-area-inset-bottom)); }
+      #stickBase { width: 112px; height: 112px; bottom: calc(80px + env(safe-area-inset-bottom)); }
+      #bars .bar { width: 48px; }
+    }
+    @media (hover: hover) and (pointer: fine) {
+      #stickBase { opacity: .3; } #stickBase.active { opacity: .8; }
+      #btnAttack, #btnBuild { opacity: .6; } #btnAttack:hover, #btnBuild:hover { opacity: 1; }
+    }
     .bagIcon,.hotIcon,.bagDetailIcon{image-rendering:pixelated}`;
   if (document.head) document.head.appendChild(st);
 })();
@@ -65,10 +139,10 @@ let snapBuffer = [], renderStates = new Map();
 let pred = null, camSmooth = null, lastFrameAt = 0;
 let fxList = [], floaters = [];
 let keys = {}, mouse = { x: 0, y: 0, down: false, seen: false, type: '' };
-let stick = { active: false, dx: 0, dy: 0, id: null };
+let stick = { active: false, dx: 0, dy: 0, id: null, ox: 0, oy: 0 };
 let lastMinimapAt = 0, minimapStatic = null, minimapStaticWorld = null;
 let hudSig = '', cachedSets = null, cachedSetsAt = 0;
-let attackHeld = false, lastAttackSent = 0, lastInputSent = 0;
+let attackHeld = false, lastAttackSent = 0, lastInputSent = 0, selectedNameTimer = null;
 let buildKind = null, buildVertical = false;
 let rotated = localStorage.getItem('cs_rotated') === '1';
 let hurtFlash = 0, bannerTimer = null;
@@ -101,7 +175,7 @@ function applyRotate() {
   wrap.classList.toggle('rotated', rotated);
   localStorage.setItem('cs_rotated', rotated ? '1' : '0');
   $('rotateBtnLobby').textContent = rotated ? '⟳ 縦に戻す' : '⟳ 横画面にする';
-  $('rotateBtnGame').textContent = rotated ? '⟳ 縦に戻す' : '⟳ 横画面';
+  $('rotateBtnGame').title = rotated ? '縦に戻す' : '横画面にする';
   $('rotateHint').classList.toggle('hidden', !rotated);
   setTimeout(resize, 60);
 }
@@ -122,7 +196,7 @@ function resize() {
   // ミニマップも裏側を2倍にして文字をくっきり（表示サイズは同じ）
   if (minimap.width !== 336) {
     minimap.width = 336; minimap.height = 224;
-    minimap.style.width = '168px'; minimap.style.height = '112px';
+    minimap.style.width = '120px'; minimap.style.height = '80px';
     minimapStatic = null; minimapStaticWorld = null;
   }
 }
@@ -158,7 +232,8 @@ function connect(onOpen) {
     if (world) toast('接続が切れたよ。ページを再読み込みしてね');
   };
 }
-function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+let lastSentMsg = null;
+function send(obj) { lastSentMsg = obj; if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
 
 function recordSnapshot(msg, now) {
   const entities = new Map();
@@ -245,6 +320,29 @@ function collideClient(ent) {
     }
   }
   const solids = [];
+  // 木・岩・ベリー・サボテン（倒れた資源は通れる）
+  const resDown = new Set((state && state.resDown) || []);
+  const RES_SOLID = { tree: [18, 16], rock: [2, 26], berry: [10, 14], cactus: [14, 14] };
+  for (const r of world.resources || []) {
+    const d = RES_SOLID[r.kind];
+    if (!d || resDown.has(r.id)) continue;
+    if (Math.abs(ent.x - r.x) > 90 || Math.abs(ent.y - r.y) > 90) continue;
+    solids.push({ x: r.x, y: r.y + d[0], cr: d[1] });
+  }
+  for (const c of world.cars || []) {
+    if (Math.abs(ent.x - c.x) > 130 || Math.abs(ent.y - c.y) > 130) continue;
+    solids.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 });
+  }
+  const DECOR_SOLID = { pillar: [14, 20], lamp: [16, 12], cactusDecor: [14, 12] };
+  for (const d of world.decor || []) {
+    const sd = DECOR_SOLID[d.kind];
+    if (!sd || Math.abs(ent.x - d.x) > 80 || Math.abs(ent.y - d.y) > 80) continue;
+    solids.push({ x: d.x, y: d.y + sd[0], cr: sd[1] });
+  }
+  // 商人の屋台と両脇の作業台・チェスト
+  solids.push({ x: world.merchant.x, y: world.merchant.y + 6, hw: 84, hh: 24 });
+  solids.push({ x: world.merchant.x - 122, y: world.merchant.y + 14, hw: 26, hh: 16 });
+  solids.push({ x: world.merchant.x + 122, y: world.merchant.y + 14, hw: 26, hh: 16 });
   for (const b of world.buildings) {
     if (Math.abs(ent.x - b.x) > b.w / 2 + 60 || Math.abs(ent.y - b.y) > b.h / 2 + 60) continue;
     const t = 9, segW = (b.w / 2 - 28) / 2;
@@ -261,6 +359,14 @@ function collideClient(ent) {
   }
   for (const sd of solids) {
     const dx = ent.x - sd.x, dy = ent.y - sd.y;
+    if (sd.cr) {
+      const d = Math.hypot(dx, dy);
+      if (d < sd.cr + r && d > 0.01) {
+        ent.x = sd.x + (dx / d) * (sd.cr + r);
+        ent.y = sd.y + (dy / d) * (sd.cr + r);
+      }
+      continue;
+    }
     if (Math.abs(dx) < sd.hw + r && Math.abs(dy) < sd.hh + r) {
       const pushX = sd.hw + r - Math.abs(dx), pushY = sd.hh + r - Math.abs(dy);
       if (pushX < pushY) ent.x = sd.x + Math.sign(dx || 1) * (sd.hw + r);
@@ -345,8 +451,8 @@ function handleEvents(msg) {
     div.textContent = text;
     const log = $('eventLog');
     log.appendChild(div);
-    while (log.children.length > 4) log.removeChild(log.firstChild);
-    setTimeout(() => { if (div.parentNode) div.remove(); }, 9000);
+    while (log.children.length > 2) log.removeChild(log.firstChild);
+    setTimeout(() => { if (div.parentNode) div.remove(); }, 6000);
     if (text.includes('⚠') || text.includes('🏆')) showBanner(text);
   }
   for (const fx of msg.fx || []) {
@@ -396,8 +502,10 @@ function updateHud() {
       $('thirstBar').style.width = `${p.thirst}%`;
     }
   }
+  $('bars').classList.toggle('showBase', state.phase === 'night' || state.baseHp < state.baseMaxHp);
   if (p) {
     renderHotbar(p);
+    updateContextButton(p);
     if (!$('bagPanel').classList.contains('hidden')) renderBag(p);
     if (!$('merchantPanel').classList.contains('hidden')) renderMerchant(p);
   }
@@ -436,14 +544,21 @@ function renderHotbar(p) {
       </button>`;
     }).join('');
     bar.querySelectorAll('[data-hotbar]').forEach((b) => {
-      b.onclick = () => useSlot(Number(b.dataset.hotbar));
+      b.onpointerdown = (e) => { e.preventDefault(); useSlot(Number(b.dataset.hotbar)); };
     });
   }
   const selKey = p.selectedSlot >= 0 ? hb[p.selectedSlot] : null;
   const selDur = selKey ? durText(p, selKey) : '';
-  $('selectedName').textContent = buildKind
+  const nameText = buildKind
     ? `建築: ${BUILD_DEFS.find((b) => b.kind === buildKind).name}（${buildVertical ? '縦' : '横'}）攻撃ボタンで設置`
     : (selKey ? ITEM_LABELS[selKey] + (selDur ? ` ${selDur}` : '') : '素手（攻撃力5）');
+  const nameEl = $('selectedName');
+  if (nameEl.textContent !== nameText) {
+    nameEl.textContent = nameText;
+    nameEl.classList.add('show'); // アイテム名は切り替えたとき一瞬だけ表示
+    clearTimeout(selectedNameTimer);
+    if (!buildKind) selectedNameTimer = setTimeout(() => nameEl.classList.remove('show'), 1600);
+  }
 }
 function useSlot(i) {
   const p = me(); if (!p) return;
@@ -460,6 +575,7 @@ function selectSlotKey(i) { send({ t: 'selectSlot', slot: i }); }
 
 // ---------- パネル ----------
 function openPanel(id) {
+  if (id) cancelInputs(); // パネル表示中は移動・攻撃と競合させない
   $('bagPanel').classList.add('hidden');
   $('merchantPanel').classList.add('hidden');
   if (id) $(id).classList.remove('hidden');
@@ -1093,10 +1209,20 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse') {
     mouse.x = pos.x; mouse.y = pos.y; mouse.seen = true; mouse.type = 'mouse';
     mouse.down = true;
+    doAttack();
+    return;
   }
-  doAttack();
+  // スマホ: 左下エリアを触った場所にスティックが出る（画面タップでは攻撃しない）
+  if (stickStartAt(pos.x, pos.y, e.pointerId)) e.preventDefault();
 });
-window.addEventListener('pointerup', () => { mouse.down = false; });
+window.addEventListener('pointermove', (e) => {
+  if (!stick.active || e.pointerId !== stick.id) return;
+  const pos = screenToLocal(e.clientX, e.clientY);
+  stickMoveAt(pos.x, pos.y);
+});
+window.addEventListener('pointerup', (e) => { mouse.down = false; stickEnd(e.pointerId); });
+window.addEventListener('pointercancel', (e) => { mouse.down = false; stickEnd(e.pointerId); });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
@@ -1130,70 +1256,165 @@ window.addEventListener('keyup', (e) => {
   if (e.key === ' ') attackHeld = false;
 });
 
-// スマホ用スティック移動（回転モードでは座標変換）
+// スマホ用フローティングスティック: 左下エリアの触った場所にスティックが出る
 function stickDirFromOffset(dx, dy) {
   const len = Math.hypot(dx, dy);
   if (len < 8) return { dx: 0, dy: 0 };
   const n = Math.min(1, len / 44);
   return { dx: dx / len * n, dy: dy / len * n };
 }
+function panelOpen() {
+  return !$('bagPanel').classList.contains('hidden')
+    || !$('merchantPanel').classList.contains('hidden');
+}
+function stickStartAt(x, y, id) {
+  if (stick.active || panelOpen() || !world) return false;
+  const cssW = Number(canvas.dataset.cssW) || wrap.clientWidth || 800;
+  const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight || 450;
+  if (x > cssW * 0.55 || y < cssH * 0.32) return false; // 左下エリアだけ
+  stick.active = true; stick.id = id; stick.ox = x; stick.oy = y;
+  stick.dx = 0; stick.dy = 0;
+  const base = $('stickBase');
+  if (base) {
+    const r = 62;
+    base.style.left = `${Math.max(6, Math.min(cssW - r * 2 - 6, x - r))}px`;
+    base.style.top = `${Math.max(6, Math.min(cssH - r * 2 - 6, y - r))}px`;
+    base.style.bottom = 'auto';
+    base.classList.add('active');
+  }
+  return true;
+}
+function stickMoveAt(x, y) {
+  if (!stick.active) return;
+  let dx = x - stick.ox, dy = y - stick.oy;
+  const len = Math.hypot(dx, dy);
+  const knob = $('stickKnob');
+  if (knob) {
+    const k = len > 40 ? 40 / len : 1;
+    knob.style.transform = `translate(calc(-50% + ${dx * k}px), calc(-50% + ${dy * k}px))`;
+  }
+  const d = stickDirFromOffset(dx, dy);
+  stick.dx = d.dx; stick.dy = d.dy;
+}
+function stickEnd(id) {
+  if (!stick.active || (id != null && id !== stick.id)) return;
+  stick.active = false; stick.dx = 0; stick.dy = 0; stick.id = null;
+  const base = $('stickBase'), knob = $('stickKnob');
+  if (knob) knob.style.transform = 'translate(-50%,-50%)';
+  if (base) {
+    base.classList.remove('active');
+    base.style.left = ''; base.style.top = ''; base.style.bottom = ''; // 左下の待機位置へ
+  }
+  sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める（キャラが戻らない）
+}
+function cancelInputs() {
+  stickEnd(stick.id);
+  attackHeld = false; mouse.down = false;
+  const atk = $('btnAttack'); if (atk) atk.classList.remove('held');
+}
 function initControlsUI() {
   if (!document.getElementById('controlsStyle')) {
     const style = document.createElement('style');
     style.id = 'controlsStyle';
-    style.textContent = `
-      #canvas { image-rendering: pixelated; }
-      #stickBase { touch-action: none; user-select: none; -webkit-user-select: none; }
-    `;
+    style.textContent = `#canvas { image-rendering: pixelated; }
+      #stickBase { touch-action: none; user-select: none; -webkit-user-select: none; }`;
     document.head.appendChild(style);
   }
-  const base = $('stickBase'), knob = $('stickKnob');
-  if (!base || base.dataset.bound) return;
-  base.dataset.bound = '1';
-  const setDir = (e) => {
-    const r = base.getBoundingClientRect();
-    let sdx = e.clientX - (r.left + r.width / 2);
-    let sdy = e.clientY - (r.top + r.height / 2);
-    const slen = Math.hypot(sdx, sdy);
-    if (slen > 40) { sdx = sdx / slen * 40; sdy = sdy / slen * 40; }
-    if (knob) knob.style.transform = `translate(calc(-50% + ${sdx}px), calc(-50% + ${sdy}px))`;
-    // 回転モードでは画面座標をゲーム座標へ変換
-    let dx, dy;
-    if (rotated) { dx = sdy; dy = -sdx; } else { dx = sdx; dy = sdy; }
-    const d = stickDirFromOffset(dx, dy);
-    stick.dx = d.dx; stick.dy = d.dy;
-  };
-  const end = (e) => {
-    if (e.pointerId !== stick.id) return;
-    stick.active = false; stick.dx = 0; stick.dy = 0; stick.id = null;
-    if (knob) knob.style.transform = 'translate(-50%,-50%)';
-    sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める
-  };
-  base.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    stick.active = true; stick.id = e.pointerId;
-    try { base.setPointerCapture(e.pointerId); } catch (_) {}
-    setDir(e);
-  });
-  base.addEventListener('pointermove', (e) => {
-    if (!stick.active || e.pointerId !== stick.id) return;
-    e.preventDefault(); setDir(e);
-  });
-  base.addEventListener('pointerup', end);
-  base.addEventListener('pointercancel', end);
+  const base = $('stickBase');
+  if (base && !base.querySelector('.stickArrow')) {
+    // 待機中も方向が分かる半透明の矢印（写真の方向キー風）
+    for (const [ch, l, t] of [['▲', 50, 12], ['▼', 50, 88], ['◀', 12, 50], ['▶', 88, 50]]) {
+      const sp = document.createElement('span');
+      sp.className = 'stickArrow'; sp.textContent = ch;
+      sp.style.left = l + '%'; sp.style.top = t + '%';
+      base.appendChild(sp);
+    }
+  }
 }
 
 function bindHold(id, onDown, onUp) {
   const el = $(id);
-  el.addEventListener('pointerdown', (e) => { e.preventDefault(); onDown(); });
-  el.addEventListener('pointerup', () => onUp && onUp());
-  el.addEventListener('pointerleave', () => onUp && onUp());
+  let pid = null;
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    if (pid !== null) return;
+    pid = e.pointerId;
+    try { el.setPointerCapture(e.pointerId); } catch (_) {}
+    el.classList.add('held');
+    onDown();
+  });
+  const end = (e) => {
+    if (e.pointerId !== pid) return;
+    pid = null;
+    el.classList.remove('held');
+    if (onUp) onUp();
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 bindHold('btnAttack', () => { attackHeld = true; doAttack(); }, () => { attackHeld = false; });
 bindHold('btnInteract', () => send({ t: 'interact' }));
 bindHold('btnBag', () => openPanel($('bagPanel').classList.contains('hidden') ? 'bagPanel' : null));
 bindHold('btnBuild', () => openPanel('bagPanel'));
 
+// 文脈ボタン: 近くに対象があるときだけ出す（商人・未調査の廃車）
+function contextAction(p) {
+  if (!p || !world || !state || p.dead) return null;
+  const px = pred ? pred.x : p.x, py = pred ? pred.y : p.y;
+  if (Math.hypot(px - world.merchant.x, py - world.merchant.y) < 110) {
+    return { label: '💬 話す' };
+  }
+  const searched = new Set(state.searched || []);
+  for (const c of world.cars || []) {
+    if (searched.has(c.id)) continue;
+    const d = Math.max(0, Math.hypot(px - c.x, py - c.y) - Math.max(c.w, c.h) / 2);
+    if (d < 150) return { label: '🔍 調べる' };
+  }
+  return null;
+}
+function updateContextButton(p) {
+  const btn = $('btnInteract');
+  if (!btn) return;
+  const act = panelOpen() ? null : contextAction(p);
+  btn.classList.toggle('ctxHidden', !act);
+  if (act && btn.textContent !== act.label) btn.textContent = act.label;
+}
+// 画面構成の組み替え: 鞄はホットバーの横、回転は左上アイコン、ボタンはアイコン表示
+function initSimpleUI() {
+  const game = $('game');
+  const rotateBtn = $('rotateBtnGame');
+  if (game && rotateBtn && rotateBtn.parentNode !== game) game.appendChild(rotateBtn);
+  if (rotateBtn) rotateBtn.textContent = '⟳';
+  const wrapEl = $('hotbarWrap'), bar = $('hotbar'), bagBtn = $('btnBag');
+  if (wrapEl && bar && bagBtn && !$('hotbarRow')) {
+    const row = document.createElement('div');
+    row.id = 'hotbarRow';
+    wrapEl.appendChild(row);
+    row.appendChild(bar);
+    row.appendChild(bagBtn);
+  }
+  if (bagBtn) { bagBtn.textContent = '🎒'; bagBtn.setAttribute('aria-label', '鞄'); }
+  const atk = $('btnAttack');
+  if (atk) atk.innerHTML = '⚔️<span class="btnSub">攻撃</span>';
+  const build = $('btnBuild');
+  if (build) { build.textContent = '🔨'; build.setAttribute('aria-label', '建築'); }
+  const inter = $('btnInteract');
+  if (inter) inter.classList.add('ctxHidden');
+  const mmEl = $('minimap');
+  if (mmEl && !mmEl.dataset.bound) {
+    mmEl.dataset.bound = '1';
+    mmEl.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      mmEl.classList.toggle('expanded');
+    });
+  }
+  const help = document.querySelector && document.querySelector('.controlsHelp');
+  if (help) help.innerHTML =
+    'スマホ: 左下を触るとスティックが出て移動 ・ 右下の大きなボタンで攻撃（押しっぱなし可）<br>' +
+    '近くに商人や車があるときだけ「話す／調べる」ボタンが出る ・ 下の手持ちと🎒で鞄<br>' +
+    'PC: WASD/矢印 移動 ・ クリック/Space 攻撃 ・ E 調べる ・ 1〜5 切替 ・ F 使う ・ Tab/B 鞄 ・ C 建築 ・ R 縦横切替';
+}
 function currentMove() {
   let dx = stick.dx, dy = stick.dy;
   if (keys['a'] || keys['arrowleft']) dx -= 1;
@@ -1406,6 +1627,28 @@ function ell(x, y, rx, ry, color, rot = 0) {
 }
 function shadow(x, y, r) { ell(x, y, r, Math.max(4, r * 0.32), 'rgba(0,0,0,.3)'); }
 
+// 足元の土台・影で「通れない範囲」を見た目と一致させる。近づくと縁が光る。
+function nearMe(x, y, d = 210) {
+  const p = me(); if (!p) return false;
+  const px = pred ? pred.x : p.x, py = pred ? pred.y : p.y;
+  return Math.hypot(px - x, py - y) < d;
+}
+function footEllipse(x, y, rx, ry, near) {
+  ell(x, y, rx, ry, 'rgba(0,0,0,.30)');
+  if (near) {
+    ctx.strokeStyle = 'rgba(255,213,79,.85)'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+function footRect(x, y, w, h, near, passable) {
+  rect(x - w / 2, y - h / 2, w, h, passable ? 'rgba(120,220,120,.13)' : 'rgba(0,0,0,.26)');
+  ctx.strokeStyle = near ? 'rgba(255,213,79,.9)'
+    : passable ? 'rgba(140,230,140,.55)' : 'rgba(0,0,0,.38)';
+  ctx.lineWidth = near ? 3 : 2;
+  if (passable) ctx.setLineDash([7, 6]);
+  ctx.strokeRect(x - w / 2, y - h / 2, w, h);
+  ctx.setLineDash([]);
+}
 function drawPlayer(p, x, y, t) {
   const bob = Math.abs(Math.sin(p.walk)) * 3 * (p._blend != null ? p._blend : (p.moving ? 1 : 0));
   const aim = p.aim;
@@ -1597,6 +1840,10 @@ function merchantSprite() {
 }
 function drawMerchant(x, y, t) {
   const bob = Math.sin(t / 600) * 1.5;
+  const near = nearMe(x, y, 260);
+  footRect(x, y + 6, 168, 48, near); // 屋台の土台（通れない範囲）
+  footRect(x - 122, y + 14, 52, 32, near);
+  footRect(x + 122, y + 14, 52, 32, near);
   shadow(x, y + 34, 78);
   blit(merchantSprite(), x, y + 36 + bob, 190, 140, false);
   drawSprite('workbench', x - 122, y + 36, 52, false);
@@ -1630,6 +1877,8 @@ function drawItemIcon(kind, cx, cy, size) {
 }
 function drawProp(g, r, pr, ox, oy) {
   const x = pr.x - pr.w / 2 - ox, y = pr.y - pr.h / 2 - oy;
+  r(x - 3, y + pr.h - 4, pr.w + 6, 7, 'rgba(0,0,0,.35)'); // 家具の足元の影＝通れない範囲
+  r(x - 2, y - 2, pr.w + 4, 3, 'rgba(0,0,0,.30)');
   if (pr.kind === 'shelf') {
     r(x, y, pr.w, pr.h, '#5d4037'); r(x, y, pr.w, 4, '#8a6a48');
     for (let s = 0; s < 3; s++) {
@@ -1691,6 +1940,9 @@ function buildingSprite(b, interior) {
       r(x + b.w - 8, y, 16, b.h, '#4e3b2a'); r(x + b.w + 4, y, 4, b.h, '#3a2c1e');
       r(x - 6, y + b.h - 8, b.w / 2 - 22, 16, '#4e3b2a');
       r(x + b.w / 2 + 28, y + b.h - 8, b.w / 2 - 22, 16, '#4e3b2a');
+      // 扉口（幅56・通れる）は明るい床と矢印で分かるように
+      r(x + b.w / 2 - 28, y + b.h - 10, 56, 20, 'rgba(255,224,130,.4)');
+      r(x + b.w / 2 - 3, y + b.h - 2, 6, 10, '#ffe082');
       r(x + b.w / 2 - 34, y + b.h + 6, 68, 10, '#7a756f'); // 玄関ステップ
       r(x + b.w / 2 - 34, y + b.h + 6, 68, 3, '#9a958f');
       return;
@@ -1755,16 +2007,20 @@ function buildingSprite(b, interior) {
       r(wx + 9, wy, 2, 18, bio.trim); r(wx, wy + 8, 20, 2, bio.trim); // 桟
       if (i === 1) { r(wx - 2, wy + 4, 24, 5, '#7a5a3c'); r(wx - 2, wy + 12, 24, 5, '#6e4a2c'); } // 板打ち
     }
-    // ドア（南中央・分かりやすく）
-    const dx = x + b.w / 2 - 17, dy = y + b.h - 48;
-    r(dx - 6, dy - 8, 46, 56, '#3e2f22'); r(dx - 6, dy - 8, 46, 5, '#5d4630');
-    r(dx, dy, 34, 48, bio.door);
-    for (let i = 1; i < 4; i++) r(dx + i * 8, dy, 2, 48, 'rgba(0,0,0,.28)'); // 板の継ぎ目
-    r(dx, dy, 34, 5, 'rgba(255,255,255,.16)');
-    r(dx + 4, dy + 8, 10, 12, '#22303c'); r(dx + 6, dy + 10, 4, 4, '#3d5a6e'); // 小窓
-    disc(dx + 27, dy + 26, 4, '#e6c34a'); disc(dx + 26, dy + 25, 2, '#ffe082'); // ノブ
+    // 扉口（南中央・幅56で開いていて通れることが分かる）
+    const dx = x + b.w / 2 - 26, dy = y + b.h - 52;
+    r(dx - 7, dy - 9, 66, 61, '#3e2f22'); r(dx - 7, dy - 9, 66, 6, '#5d4630'); // 枠
+    r(dx, dy, 52, 52, '#17110c'); // 開いた扉口（中は暗い）
+    r(dx + 4, dy + 6, 44, 8, 'rgba(255,224,130,.22)'); // 中の明かり
+    r(dx + 8, dy + 40, 36, 12, 'rgba(255,224,130,.30)');
+    // 開いた扉（左に寄せて斜めに）
+    g.save(); g.translate(dx + 2, dy + 4); g.rotate(0.5);
+    r(-4, 0, 26, 48, bio.door); r(-4, 0, 26, 5, 'rgba(255,255,255,.16)');
+    for (let i = 1; i < 3; i++) r(-4 + i * 8, 0, 2, 48, 'rgba(0,0,0,.28)');
+    disc(16, 26, 4, '#e6c34a'); g.restore();
     r(x + b.w / 2 - 34, y + b.h + 2, 68, 10, '#7a756f'); // 玄関ステップ
     r(x + b.w / 2 - 34, y + b.h + 2, 68, 3, '#9a958f');
+    r(x + b.w / 2 - 28, y + b.h + 12, 56, 8, 'rgba(255,224,130,.35)'); // 入口の明るい道
     // 瓦礫
     for (let i = 0; i < 7; i++) {
       const gx = x + 8 + hash(seed + i * 13) * (b.w - 24);
@@ -1780,6 +2036,19 @@ function buildingSprite(b, interior) {
 }
 function drawBuilding(b, searched, lootTakenSet) {
   const interior = buildingInteriorVisible(b);
+  if (!interior) {
+    // 建物の外形＝壁の位置。近づくと縁と扉口が光る
+    const near = nearMe(b.x, b.y, Math.max(b.w, b.h) / 2 + 170);
+    ctx.strokeStyle = near ? 'rgba(255,213,79,.75)' : 'rgba(0,0,0,.35)';
+    ctx.lineWidth = near ? 3 : 2;
+    ctx.strokeRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+    if (near) { // 扉口（南中央・通れる）
+      rect(b.x - 28, b.y + b.h / 2 - 4, 56, 30, 'rgba(140,230,140,.30)');
+      ctx.strokeStyle = 'rgba(140,230,140,.9)'; ctx.setLineDash([7, 6]);
+      ctx.strokeRect(b.x - 28, b.y + b.h / 2 - 4, 56, 30);
+      ctx.setLineDash([]);
+    }
+  }
   const img = buildingSprite(b, interior);
   blit(img, b.x, b.y + b.h / 2 + 14, b.w + 28, b.h + 30, false);
   if (!interior) return;
@@ -1838,7 +2107,14 @@ function carSprite(c, searched) {
   });
 }
 function drawCar(c, searched) {
-  ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
+  ctx.save(); ctx.translate(c.x, c.y);
+  // 車体の土台（通れない範囲＝判定と同じ108x58）
+  const near = nearMe(c.x, c.y, 230);
+  rect(-c.w / 2, -c.h / 2, c.w, c.h, 'rgba(0,0,0,.28)');
+  ctx.strokeStyle = near ? 'rgba(255,213,79,.9)' : 'rgba(0,0,0,.4)';
+  ctx.lineWidth = near ? 3 : 2;
+  ctx.strokeRect(-c.w / 2, -c.h / 2, c.w, c.h);
+  ctx.rotate(c.rot);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(carSprite(c, searched), -62, -36, 124, 72);
   ctx.restore();
@@ -1869,11 +2145,14 @@ function deadTreeSprite() {
   });
 }
 function drawResource(r, down) {
-  if (down) {
+  if (down) { // 切り株など倒れた資源は通れる（土台なし）
     if (r.kind === 'tree') drawSprite('stump', r.x, r.y + 24, 52, false);
     return;
   }
-  shadow(r.x, r.y + 20, 24);
+  // 根元の土台＝判定の円（木は幹だけ、岩は全体）
+  const solid = { tree: [18, 16], rock: [2, 26], berry: [10, 14], cactus: [14, 14] }[r.kind];
+  if (solid) footEllipse(r.x, r.y + solid[0], solid[1] + 4, (solid[1] + 4) * 0.55, nearMe(r.x, r.y, 190));
+  else shadow(r.x, r.y + 20, 24);
   const region = biomeAt(r.x, r.y);
   if (r.kind === 'cactus') { blit(cactusSprite(), r.x, r.y + 26, 64, 96, false); return; }
   if (r.kind === 'tree') {
@@ -1915,14 +2194,30 @@ function stoneWallSprite(W) {
 }
 function drawStructure(s) {
   const horiz = s.w >= s.h;
-  if (s.kind === 'stonewall') {
+  const near = nearMe(s.x, s.y, 220);
+  if (s.kind === 'gate') {
+    // 門はプレイヤーが通れる: 緑の破線の道＋左右に開いた扉で示す
+    footRect(s.x, s.y, s.w, s.h, near, true);
+    ctx.save(); ctx.translate(s.x, s.y); if (!horiz) ctx.rotate(Math.PI / 2);
+    const W = (horiz ? s.w : s.h) + 40, H = 76;
+    const img = spriteCanvas('woodGate');
+    if (img) {
+      ctx.imageSmoothingEnabled = false;
+      // 左半分と右半分を外へずらして中央を開ける
+      ctx.drawImage(img, 0, 0, img.width / 2, img.height, -W / 2 - 16, -H + 26, W / 2, H);
+      ctx.drawImage(img, img.width / 2, 0, img.width / 2, img.height, 16, -H + 26, W / 2, H);
+    }
+    ctx.restore();
+  } else if (s.kind === 'stonewall') {
+    footRect(s.x, s.y, s.w, s.h, near);
     ctx.save(); ctx.translate(s.x, s.y); if (!horiz) ctx.rotate(Math.PI / 2);
     const W = (horiz ? s.w : s.h) + 34;
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(stoneWallSprite(W), -W / 2, -40, W, 72);
     ctx.restore();
-  } else if (s.kind === 'wall' || s.kind === 'gate' || s.kind === 'spike') {
-    const name = s.kind === 'wall' ? 'woodWall' : s.kind === 'gate' ? 'woodGate' : 'spikes';
+  } else if (s.kind === 'wall' || s.kind === 'spike') {
+    footRect(s.x, s.y, s.w, s.h, near);
+    const name = s.kind === 'wall' ? 'woodWall' : 'spikes';
     ctx.save(); ctx.translate(s.x, s.y); if (!horiz) ctx.rotate(Math.PI / 2);
     const W = (horiz ? s.w : s.h) + 40, H = 76;
     const img = spriteCanvas(name);
@@ -1932,10 +2227,12 @@ function drawStructure(s) {
     }
     ctx.restore();
   } else if (s.kind === 'turret') {
-    shadow(s.x, s.y + 20, 28);
+    footEllipse(s.x, s.y + 14, 30, 17, near);
     const flip = Math.cos(s.aim || 0) < 0;
     drawSprite('turret', s.x, s.y + 24, 72, flip);
   } else if (s.kind === 'campfire') {
+    // 焚き火は通れる（暖かい地面の円だけ、土台の縁なし）
+    circle(s.x, s.y + 8, 30, 'rgba(255,170,60,.14)');
     const fl = 1 + Math.sin(performance.now() / 140 + s.id) * 0.07;
     shadow(s.x, s.y + 16, 28);
     drawSprite('campfire', s.x, s.y + 20, 66 * fl, false);
@@ -2050,6 +2347,9 @@ function decorSprite(kind) {
   });
 }
 function drawDecor(d, now) {
+  // 石柱・街灯・サボテンは根元だけ通れない。骨・毒だまり・雪・茂みは通れる（土台なし）
+  const solid = { pillar: [14, 20], lamp: [16, 12], cactusDecor: [14, 12] }[d.kind];
+  if (solid) footEllipse(d.x, d.y + solid[0], solid[1] + 4, (solid[1] + 4) * 0.55, nearMe(d.x, d.y, 190));
   if (d.kind === 'cactusDecor') { blit(cactusSprite(), d.x, d.y + 22, 52, 78, false); return; }
   const img = decorSprite(d.kind);
   if (!img) return;
@@ -2082,6 +2382,7 @@ function baseSprite() {
   });
 }
 function drawBaseCore(base, now) {
+  footEllipse(base.x, base.y + 16, 54, 30, nearMe(base.x, base.y, 260));
   shadow(base.x, base.y + 20, 56);
   blit(baseSprite(), base.x, base.y + 26, 140, 150, false);
   const pulse = 0.16 + Math.sin(now / 300) * 0.10;
@@ -2190,6 +2491,10 @@ function draw() {
   if (plazaInView) {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(fountainSprite(), plaza.x - 110, plaza.y - 110, 220, 220);
+    if (nearMe(plaza.x, plaza.y, 340)) { // 噴水の縁＝通れない範囲
+      ctx.strokeStyle = 'rgba(255,213,79,.8)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(plaza.x, plaza.y, 95, 0, Math.PI * 2); ctx.stroke();
+    }
     for (let i = 0; i < 3; i++) { // 水しぶきのきらめき
       const a = now / 700 + i * 2.1;
       circle(plaza.x + Math.cos(a) * 46, plaza.y + Math.sin(a) * 30, 4, 'rgba(200,240,255,.7)');
@@ -2367,6 +2672,7 @@ setInterval(() => {
 }, 50);
 
 initControlsUI();
+initSimpleUI();
 applyRotate();
 resize();
 requestAnimationFrame(draw);
@@ -2388,6 +2694,10 @@ if (new URLSearchParams(location.search).get('test') === '1') {
     textCanvas,
     setViewInfo: (v) => { viewInfo = v; },
     getPred: () => pred,
+    stickStartAt, stickMoveAt, stickEnd, contextAction, updateContextButton, footRect, footEllipse, nearMe,
+    getStick: () => ({ ...stick }),
+    isAttackHeld: () => attackHeld,
+    getLastSent: () => lastSentMsg, useSlot,
     setPred: (v) => { pred = v; },
   };
 }

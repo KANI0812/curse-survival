@@ -209,7 +209,7 @@ function generateWorld(seed) {
       if (nearBase(lx, ly, 260) || inPlaza(lx, ly, 40)) continue;
       const x = ox + lx, y = oy + ly;
       if (cars.some((c) => Math.hypot(c.x - x, c.y - y) < 150)) continue;
-      cars.push({ id: uid(), kind: 'car', x, y, w: horizontal ? 96 : 52, h: horizontal ? 52 : 96,
+      cars.push({ id: uid(), kind: 'car', x, y, w: horizontal ? 108 : 58, h: horizontal ? 58 : 108,
         rot: horizontal ? 0 : Math.PI / 2, color: ['#7a4a3a', '#4a5a6a', '#6a6a4a', '#5a3a4a', '#8a8a8a'][Math.floor(rnd() * 5)],
         seed: Math.floor(rnd() * 1e9), searched: false });
       made++;
@@ -547,9 +547,17 @@ function spawnHorde(room) {
 }
 
 // ---- 衝突 ----
-function solidsFor(room, isPlayer) {
+// 当たり判定は見た目（足元の土台・影）と一致させる。クライアント側 collideClient と同じ数値。
+const RES_SOLID = { // 資源ごとの円判定 {中心のずれ, 半径}。倒れた木（切り株）は通れる
+  tree: { dy: 18, r: 16 }, rock: { dy: 2, r: 26 },
+  berry: { dy: 10, r: 14 }, cactus: { dy: 14, r: 14 },
+};
+const DECOR_SOLID = { pillar: { dy: 14, r: 20 }, lamp: { dy: 16, r: 12 }, cactusDecor: { dy: 14, r: 12 } };
+// bones/poison/snow/bush は地面の装飾なので通れる
+function staticSolidsFor(world) {
+  if (world.staticSolids) return world.staticSolids;
   const list = [];
-  for (const b of room.world.buildings) {
+  for (const b of world.buildings) {
     const t = 9; // 壁の半分の厚み。南壁中央に幅56の扉口を開ける
     list.push({ x: b.x, y: b.y - b.h / 2, hw: b.w / 2, hh: t });
     list.push({ x: b.x - b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
@@ -559,9 +567,27 @@ function solidsFor(room, isPlayer) {
     list.push({ x: b.x + 28 + segW, y: b.y + b.h / 2, hw: segW, hh: t });
     for (const pr of b.props || []) list.push({ x: pr.x, y: pr.y, hw: pr.w / 2, hh: pr.h / 2 });
   }
+  for (const c of world.cars) list.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 });
+  for (const r of world.resources) {
+    const d = RES_SOLID[r.kind];
+    if (d) list.push({ x: r.x, y: r.y + d.dy, cr: d.r, res: r });
+  }
+  for (const d of world.decor || []) {
+    const sd = DECOR_SOLID[d.kind];
+    if (sd) list.push({ x: d.x, y: d.y + sd.dy, cr: sd.r });
+  }
+  // 商人の屋台（カウンター）と両脇の作業台・チェスト
+  list.push({ x: MERCHANT_POS.x, y: MERCHANT_POS.y + 6, hw: 84, hh: 24 });
+  list.push({ x: MERCHANT_POS.x - 122, y: MERCHANT_POS.y + 14, hw: 26, hh: 16 });
+  list.push({ x: MERCHANT_POS.x + 122, y: MERCHANT_POS.y + 14, hw: 26, hh: 16 });
+  world.staticSolids = list;
+  return list;
+}
+function solidsFor(room, isPlayer) {
+  const list = staticSolidsFor(room.world).slice();
   for (const s of room.structures) {
-    if (s.kind === 'campfire') continue;
-    if (isPlayer && s.kind === 'gate') continue;
+    if (s.kind === 'campfire') continue; // 焚き火は通れる
+    if (isPlayer && s.kind === 'gate') continue; // 門はプレイヤーだけ通れる（開いた見た目）
     list.push({ x: s.x, y: s.y, hw: s.w / 2, hh: s.h / 2, struct: s });
   }
   return list;
@@ -582,7 +608,16 @@ function collide(room, ent, r, isPlayer) {
     ent.y = BASE_POS.y + ((ent.y - BASE_POS.y) / bd) * (46 + r);
   }
   for (const s of solidsFor(room, isPlayer)) {
+    if (s.res && s.res.hp <= 0) continue; // 倒れた資源（切り株など）は通れる
     const dx = ent.x - s.x, dy = ent.y - s.y;
+    if (s.cr) { // 円判定（木の幹・岩・石柱など）
+      const d = Math.hypot(dx, dy);
+      if (d < s.cr + r && d > 0.01) {
+        ent.x = s.x + (dx / d) * (s.cr + r);
+        ent.y = s.y + (dy / d) * (s.cr + r);
+      }
+      continue;
+    }
     if (Math.abs(dx) < s.hw + r && Math.abs(dy) < s.hh + r) {
       const pushX = s.hw + r - Math.abs(dx), pushY = s.hh + r - Math.abs(dy);
       if (pushX < pushY) ent.x = s.x + Math.sign(dx || 1) * (s.hw + r);
