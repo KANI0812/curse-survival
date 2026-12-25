@@ -275,22 +275,36 @@ function updatePrediction(p, dt) {
   }
   const mv = currentMove();
   const sp = 143 * (keys['shift'] ? 1.45 : 1); // サーバーのPLAYER_SPEEDと同じ
-  const k = 1 - Math.exp(-dt * 16); // 加減速を少しだけ滑らかに（反応は即時）
+  const inputSpeed = Math.hypot(mv.dx, mv.dy) * sp;
+  // 加速は滑らかに、停止は素早く（指を離したらその場で止まる。滑って戻らない）
+  const k = 1 - Math.exp(-dt * (inputSpeed < 5 ? 30 : 16));
   pred.vx += (mv.dx * sp - pred.vx) * k;
   pred.vy += (mv.dy * sp - pred.vy) * k;
+  if (inputSpeed < 5 && Math.hypot(pred.vx, pred.vy) < 6) { pred.vx = 0; pred.vy = 0; }
   pred.x += pred.vx * dt;
   pred.y += pred.vy * dt;
   collideClient(pred);
+  if (inputSpeed >= 5) { // 進んでいる方向を覚えておく（停止時の補正判定用）
+    pred.lastDirX = mv.dx / Math.hypot(mv.dx, mv.dy);
+    pred.lastDirY = mv.dy / Math.hypot(mv.dx, mv.dy);
+    pred.stopWait = 0;
+  }
   // 補正: 移動中は通信遅延分のずれを許容し、大きくずれた分だけ滑らかに寄せる。
-  // 停止中はサーバー位置へゆっくり収束させる。ワープはしない。
+  // 停止中は、サーバーがまだ後ろにいる分（進行方向と逆向きのずれ）では引き戻さない。
+  // サーバーが追いついて止まるのを待ち、それでも長くずれたままの時だけゆっくり寄せる。
+  // これで「つまみが中央に戻るとキャラもその分戻る」動きをなくす。
   const ex = p.x - pred.x, ey = p.y - pred.y;
   const err = Math.hypot(ex, ey);
-  const inputSpeed = Math.hypot(mv.dx, mv.dy) * sp;
   if (inputSpeed < 5 && Math.hypot(pred.vx, pred.vy) < 24 && err > 0.5) {
-    const pull = 1 - Math.exp(-dt * 4);
-    pred.x += ex * pull;
-    pred.y += ey * pull;
-    collideClient(pred);
+    pred.stopWait = (pred.stopWait || 0) + dt;
+    const back = -(ex * (pred.lastDirX || 0) + ey * (pred.lastDirY || 0)); // サーバーが後ろにいる量
+    if (back <= 2 || pred.stopWait > 0.7) {
+      const pull = 1 - Math.exp(-dt * (pred.stopWait > 0.7 ? 2.5 : 5));
+      pred.x += ex * pull;
+      pred.y += ey * pull;
+      collideClient(pred);
+    }
+    // back > 2 の間はその場で静止してサーバーの到着を待つ（戻らない）
   } else if (err > 56) {
     const pull = (err - 56) * (1 - Math.exp(-dt * 6));
     pred.x += (ex / err) * pull;
@@ -513,68 +527,272 @@ function durText(p, key) {
 const BUILD_ICONS = { wall: 'px:wall', stonewall: 'px:stonewall', gate: 'px:gate',
   spike: 'px:spike', turret: 'px:turret', campfire: 'px:campfire' };
 
-// ドット絵アイコン（14x14のピクセルマップから生成）
-const PX_PALETTE = { k: '#2b2b2b', s: '#c8ccd2', S: '#8f959e', w: '#ffffff', b: '#7a4a21',
-  B: '#a06a35', g: '#5d8a3c', r: '#c0392b', R: '#e5735f', y: '#e6c34a', o: '#d98a3d',
-  t: '#3d7ea6', T: '#7fc4e8', p: '#e8b4b8', G: '#9a9a9a', d: '#5a5a5a' };
-const PX_MAPS = {
-  knife: ['..............','..........ss..','.........sSs..','........sSs...','.......sSs....','......sSs.....','.....sSs......','....ksk.......','...kbk........','..kbk.........','.kbk..........','kkk...........','..............','..............'],
-  axe: ['.....ssss.....','....sSSSSs....','...sSS..SSb...','...sS....b....','....ss...b....','........b.....','.......b......','......b.......','.....b........','....b.........','...b..........','..b...........','..............','..............'],
-  rifle: ['..............','..............','.........kkk..','....kkkkkkkkkk','..kddddddddddk','...kk.bb.k....','......bb......','.....bb.......','..............','..............','..............','..............','..............','..............'],
-  shotgun: ['..............','..............','.........kkk..','..kkkkkkkkkkkk','..kddddddddddk','...kk.ooo.k...','......bb......','.....bb.......','..............','..............','..............','..............','..............','..............'],
-  ammo: ['..............','...y...y...y..','...y...y...y..','..kyk.kyk.kyk.','..kRk.kRk.kRk.','..kRk.kRk.kRk.','..kkk.kkk.kkk.','..kGk.kGk.kGk.','..kGk.kGk.kGk.','..kkk.kkk.kkk.','..............','..............','..............','..............'],
-  food: ['..............','....rrrr......','..rrRRRRrr....','..rRRRRRRr....','..rrRRRRrr....','...rrrr.......','....pp........','.....pp...ww..','......pp.wwww.','.......pwwww..','........ww....','..............','..............','..............'],
-  drink: ['.....kkk......','.....kTk......','....kkkkk.....','....kTTTk.....','....kTtTk.....','....kTTTk.....','....kwwwk.....','....kTTTk.....','....kTtTk.....','....kTTTk.....','....kkkkk.....','..............','..............','..............'],
-  medkit: ['..............','....kkkkkk....','...kwwwwwwk...','..kwwwwwwwwk..','..kwwwrrwwwk..','..kwwwrrwwwk..','..kwwrrrrwwk..','..kwwrrrrwwk..','..kwwwrrwwwk..','..kwwwrrwwwk..','..kkkkkkkkkk..','..............','..............','..............'],
-  stonewall: ['..............','.kkkkkkkkkkkk.','kGGGkGGGGkGGGk','kGGGkGGGGkGGGk','.kkkkkkkkkkkk.','kGGkGGGGkGGGGk','kGGkGGGGkGGGGk','.kkkkkkkkkkkk.','kGGGkGGGGkGGGk','kGGGkGGGGkGGGk','.kkkkkkkkkkkk.','..............','..............','..............'],
-  berry: ['..............','.....gggg.....','...ggGGGGgg...','..gGgrGGrgGg..','.gGGGGrrGGGg.','.grGGGGGGrg..','..gGGrrGGGg...','...gggggg.....','..............','..............','..............','..............','..............','..............'],
-  wood: ['..............','..............','..bbbbbbbb....','.bBBbBBbBBb...','..bbbbbbbb....','....bbbbbbbb..','...bBBbBBbBBb.','....bbbbbbbb..','..............','..............','..............','..............','..............','..............'],
-  stone: ['..............','.....GGGG.....','...GGddddGG...','..GddGGGGddG..','.GddGyGGGGdG..','.GGGGGGGddGG..','..GGddGGGGG...','...GGGGGG.....','..............','..............','..............','..............','..............','..............'],
-  wall: ['..............','.bb.bb.bb.bb..','.bB.bB.bB.bB..','.bB.bB.bB.bB..','kbbbbbbbbbbbk.','.bB.bB.bB.bB..','.bB.bB.bB.bB..','kbbbbbbbbbbbk.','.bB.bB.bB.bB..','.bB.bB.bB.bB..','..............','..............','..............','..............'],
-  gate: ['..............','.bb......bb...','.bB.bbbb.bB...','.bB.bBBb.bB...','kbB.bBBb.bBk..','.bB.bbbb.bB...','.bB......bB...','.bB.bbbb.bB...','.bB.bBBb.bB...','kbB.bBBb.bBk..','.bb......bb...','..............','..............','..............'],
-  spike: ['..............','..b...b...b...','..bb..bb..bb..','.bBb.bBb.bBb..','.bBb.bBb.bBb..','..bb..bb..bb..','.bBb.bBb.bBb..','.bBb.bBb.bBb..','..bb..bb..bb..','kbbbbbbbbbbbk.','..............','..............','..............','..............'],
-  turret: ['..............','.....bbbb.....','....bBBBBb....','...bbkkkkkkk..','...bBbbbb.....','....bbbb......','.....bb.......','....bbbb......','...bb..bb.....','..bb....bb....','..............','..............','..............','..............'],
-  campfire: ['..............','......yy......','.....yoo y....'.replace(' ',''),'....yoRRoy....','....oRRRRo....','...GGooooGG...','..G..bbbb..G..','.GG.b....b.GG.','..GGGGGGGG....','..............','..............','..............','..............','..............'],
-};
+// アイコン: 食料の肉のような滑らかな絵（曲線・グラデーション・影）で描き、キャッシュする
 const pxIconCache = {};
+function smoothIconCanvas(paint) {
+  const cv = document.createElement('canvas');
+  cv.width = 96; cv.height = 96;
+  const c = cv.getContext('2d');
+  c.lineJoin = 'round'; c.lineCap = 'round';
+  const grad = (x0, y0, x1, y1, stops) => {
+    const g = c.createLinearGradient(x0, y0, x1, y1);
+    for (const [o, col] of stops) g.addColorStop(o, col);
+    return g;
+  };
+  const rr = (x, y, w, h, r, fill) => {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r);
+    c.closePath(); c.fillStyle = fill; c.fill();
+  };
+  const ell = (x, y, rx, ry, fill, rot = 0) => {
+    c.beginPath(); c.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+    c.fillStyle = fill; c.fill();
+  };
+  const line = (x0, y0, x1, y1, w, col) => {
+    c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1);
+    c.lineWidth = w; c.strokeStyle = col; c.stroke();
+  };
+  const path = (pts, fill) => {
+    c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+    c.closePath(); c.fillStyle = fill; c.fill();
+  };
+  ell(48, 86, 30, 7, 'rgba(0,0,0,.22)'); // 落ち影
+  paint({ c, grad, rr, ell, line, path });
+  return cv.toDataURL();
+}
+const ICON_PAINTERS = {
+  food({ c, grad, ell, path }) { // 骨付き肉
+    c.save(); c.translate(48, 48); c.rotate(-0.5);
+    ell(20, 22, 13, 10, grad(8, 12, 32, 32, [[0, '#fff6e8'], [1, '#e3d3b8']])); // 骨の端
+    ell(28, 14, 11, 9, grad(18, 4, 38, 24, [[0, '#fff6e8'], [1, '#e3d3b8']]));
+    c.beginPath(); // 肉の塊（丸みのある輪郭）
+    c.moveTo(-34, 6);
+    c.bezierCurveTo(-38, -22, -16, -38, 4, -34);
+    c.bezierCurveTo(26, -30, 30, -8, 20, 8);
+    c.bezierCurveTo(12, 22, -8, 28, -22, 20);
+    c.bezierCurveTo(-32, 15, -33, 12, -34, 6);
+    c.closePath();
+    c.fillStyle = grad(-34, -36, 24, 26, [[0, '#f08a6b'], [0.55, '#d84f38'], [1, '#a82e22']]);
+    c.fill();
+    ell(-14, -18, 15, 8, 'rgba(255,220,200,.55)', -0.5); // 光沢
+    ell(-2, -2, 12, 8, 'rgba(255,180,160,.5)', -0.4); // 脂の模様
+    ell(8, 10, 7, 5, 'rgba(255,200,180,.45)', -0.4);
+    c.restore();
+  },
+  drink({ grad, rr, ell }) {
+    rr(40, 8, 16, 10, 4, grad(40, 8, 56, 18, [[0, '#5a5a5a'], [1, '#2e2e2e']])); // キャップ
+    rr(36, 16, 24, 70, 11, grad(36, 16, 60, 86, [[0, '#a8dcf5'], [0.5, '#4aa3d8'], [1, '#2b6ea8']])); // 瓶
+    rr(36, 46, 24, 22, 6, grad(36, 46, 60, 68, [[0, '#ffffff'], [1, '#dceef8']])); // ラベル
+    ell(48, 57, 7, 7, '#4aa3d8');
+    rr(41, 22, 6, 56, 3, 'rgba(255,255,255,.55)'); // 光沢
+  },
+  medkit({ c, grad, rr }) {
+    c.beginPath(); c.moveTo(36, 28); c.quadraticCurveTo(36, 12, 48, 12);
+    c.quadraticCurveTo(60, 12, 60, 28); // 取っ手
+    c.lineWidth = 7; c.strokeStyle = '#8a959c'; c.stroke();
+    rr(14, 26, 68, 56, 12, grad(14, 26, 82, 82, [[0, '#ffffff'], [1, '#d8dee2']]));
+    rr(14, 26, 68, 14, 7, grad(14, 26, 82, 40, [[0, '#f2f2f2'], [1, '#c8d0d6']]));
+    rr(42, 40, 12, 34, 4, grad(42, 40, 54, 74, [[0, '#f06050'], [1, '#c62828']]));
+    rr(31, 51, 34, 12, 4, grad(31, 51, 65, 63, [[0, '#f06050'], [1, '#c62828']]));
+  },
+  berry({ c, grad, ell }) {
+    ell(48, 26, 20, 11, grad(28, 15, 68, 37, [[0, '#6ab04c'], [1, '#35703c']]), -0.25); // 葉
+    ell(34, 30, 14, 8, grad(20, 22, 48, 38, [[0, '#7cc45e'], [1, '#3e7a44']]), 0.5);
+    for (const [x, y, r] of [[32, 52, 15], [54, 46, 16], [66, 64, 14], [42, 70, 15], [58, 78, 12]]) {
+      ell(x, y, r, r, grad(x - r, y - r, x + r, y + r, [[0, '#f08090'], [0.5, '#d83a50'], [1, '#9c1f36']]));
+      ell(x - r * 0.35, y - r * 0.4, r * 0.32, r * 0.2, 'rgba(255,255,255,.75)', -0.5);
+    }
+  },
+  knife({ c, grad, rr, path }) {
+    c.save(); c.translate(48, 48); c.rotate(-0.7);
+    rr(-42, -7, 34, 14, 7, grad(-42, -7, -8, 7, [[0, '#a06a35'], [1, '#6e4520']])); // 柄
+    rr(-12, -9, 7, 18, 3, grad(-12, -9, -5, 9, [[0, '#e6c34a'], [1, '#b8912a']])); // 鍔
+    c.beginPath(); // 刃
+    c.moveTo(-5, -8); c.quadraticCurveTo(28, -10, 46, 0);
+    c.quadraticCurveTo(28, 8, -5, 8); c.closePath();
+    c.fillStyle = grad(-5, -10, 46, 10, [[0, '#f4f8fa'], [0.6, '#c8d4dc'], [1, '#8fa4b2']]);
+    c.fill();
+    c.beginPath(); c.moveTo(-2, -3); c.quadraticCurveTo(24, -5, 42, 0);
+    c.lineWidth = 3; c.strokeStyle = 'rgba(255,255,255,.8)'; c.stroke();
+    c.restore();
+  },
+  axe({ c, grad, rr, path }) {
+    c.save(); c.translate(48, 50); c.rotate(0.55);
+    rr(-6, -44, 12, 88, 6, grad(-6, -44, 6, 44, [[0, '#b07a42'], [1, '#7a4e24']])); // 柄
+    c.beginPath(); // 斧の頭
+    c.moveTo(0, -46);
+    c.bezierCurveTo(30, -48, 42, -34, 42, -18);
+    c.bezierCurveTo(42, -2, 28, 4, 0, 2);
+    c.closePath();
+    c.fillStyle = grad(0, -48, 42, 4, [[0, '#eef3f6'], [0.6, '#b8c6cf'], [1, '#7e939f']]);
+    c.fill();
+    c.beginPath(); c.moveTo(36, -40); c.quadraticCurveTo(44, -20, 36, 0);
+    c.lineWidth = 5; c.strokeStyle = 'rgba(255,255,255,.85)'; c.stroke(); // 刃先
+    c.restore();
+  },
+  rifle({ c, grad, rr }, tint) {
+    const body = tint || '#6e4a2c';
+    rr(6, 44, 84, 13, 6, grad(6, 44, 90, 57, [[0, body], [1, '#3a3a3a']])); // 本体
+    rr(62, 47, 28, 7, 3, grad(62, 47, 90, 54, [[0, '#5a6a72'], [1, '#22282c']])); // 銃身
+    rr(10, 52, 18, 20, 7, grad(10, 52, 28, 72, [[0, body], [1, '#4a3018']])); // ストック
+    rr(44, 55, 10, 20, 4, grad(44, 55, 54, 75, [[0, '#4a565e'], [1, '#22282c']])); // マガジン
+    rr(38, 34, 20, 9, 4, grad(38, 34, 58, 43, [[0, '#5a6a72'], [1, '#2c3438']])); // スコープ
+    rr(14, 47, 40, 4, 2, 'rgba(255,255,255,.35)');
+  },
+  shotgun({ grad, rr }) {
+    rr(4, 42, 88, 16, 8, grad(4, 42, 92, 58, [[0, '#8a5a34'], [1, '#4a3018']]));
+    rr(58, 45, 34, 10, 5, grad(58, 45, 92, 55, [[0, '#5a6a72'], [1, '#1e2428']]));
+    rr(8, 54, 20, 20, 8, grad(8, 54, 28, 74, [[0, '#8a5a34'], [1, '#5d3c1e']]));
+    rr(42, 56, 18, 11, 5, grad(42, 56, 60, 67, [[0, '#e09a4a'], [1, '#a86a28']])); // ポンプ
+    rr(12, 45, 38, 4, 2, 'rgba(255,255,255,.35)');
+  },
+  ammo({ grad, rr, ell }) {
+    for (const x of [24, 44, 64]) {
+      ell(x + 6, 26, 6, 10, grad(x, 16, x + 12, 36, [[0, '#ffe9a0'], [1, '#d8a832']])); // 弾頭
+      rr(x, 32, 12, 38, 5, grad(x, 32, x + 12, 70, [[0, '#f0c85a'], [1, '#b8862a']])); // 薬莢
+      rr(x, 66, 12, 8, 3, grad(x, 66, x + 12, 74, [[0, '#c86a4a'], [1, '#8a4030']]));
+      rr(x + 2, 36, 3, 30, 1.5, 'rgba(255,255,255,.55)');
+    }
+  },
+  wood({ grad, rr, ell }) {
+    for (const [y, x0] of [[30, 16], [54, 22]]) {
+      rr(x0, y, 62, 20, 10, grad(x0, y, x0, y + 20, [[0, '#b07a42'], [1, '#7a4e24']]));
+      ell(x0 + 62, y + 10, 9, 10, grad(x0 + 53, y, x0 + 71, y + 20, [[0, '#ecd2a4'], [1, '#c9a468']]));
+      ell(x0 + 62, y + 10, 4.5, 5, 'rgba(160,110,60,.55)'); // 年輪
+      rr(x0 + 8, y + 5, 40, 4, 2, 'rgba(255,230,190,.4)');
+    }
+  },
+  stone({ c, grad, ell }) {
+    c.beginPath();
+    c.moveTo(16, 72);
+    c.bezierCurveTo(10, 44, 26, 22, 48, 18);
+    c.bezierCurveTo(72, 14, 86, 36, 82, 60);
+    c.bezierCurveTo(79, 78, 62, 84, 44, 82);
+    c.bezierCurveTo(28, 80, 18, 80, 16, 72);
+    c.closePath();
+    c.fillStyle = grad(14, 16, 84, 84, [[0, '#c8ccd0'], [0.55, '#8f959c'], [1, '#5f666e']]);
+    c.fill();
+    ell(38, 36, 16, 9, 'rgba(255,255,255,.5)', -0.4);
+    ell(60, 52, 5, 4, '#e6c34a'); ell(34, 62, 4, 3, '#e6c34a'); ell(52, 30, 3.5, 3, '#f0d47a');
+  },
+  wall({ grad, rr }) {
+    for (let i = 0; i < 4; i++) {
+      const x = 14 + i * 18;
+      rr(x, 16, 15, 62, 7, grad(x, 16, x + 15, 78, [[0, '#b07a42'], [1, '#7a4e24']]));
+      rr(x + 3, 22, 3, 50, 1.5, 'rgba(255,230,190,.35)');
+    }
+    rr(8, 34, 80, 11, 5, grad(8, 34, 88, 45, [[0, '#96683c'], [1, '#63421e']]));
+    rr(8, 58, 80, 11, 5, grad(8, 58, 88, 69, [[0, '#96683c'], [1, '#63421e']]));
+  },
+  stonewall({ grad, rr }) {
+    const rows = [[14, 20], [14, 42], [14, 64]];
+    rows.forEach(([x0, y], r) => {
+      const off = r % 2 ? -11 : 0;
+      for (let i = 0; i < 4; i++) {
+        const x = x0 + off + i * 22;
+        if (x < 8 || x > 70) continue;
+        rr(x, y, 20, 19, 6, grad(x, y, x, y + 19, [[0, '#c2c6ca'], [1, '#7e858c']]));
+        rr(x + 3, y + 3, 12, 4, 2, 'rgba(255,255,255,.45)');
+      }
+    });
+  },
+  gate({ grad, rr, ell }) {
+    for (const x of [10, 74]) rr(x, 12, 12, 70, 6, grad(x, 12, x + 12, 82, [[0, '#96683c'], [1, '#5d3c1e']]));
+    rr(24, 24, 22, 52, 8, grad(24, 24, 46, 76, [[0, '#b07a42'], [1, '#7a4e24']]));
+    rr(50, 24, 22, 52, 8, grad(50, 24, 72, 76, [[0, '#b07a42'], [1, '#7a4e24']]));
+    ell(42, 50, 4.5, 4.5, '#e6c34a'); ell(54, 50, 4.5, 4.5, '#e6c34a');
+  },
+  spike({ c, grad, rr }) {
+    for (let i = 0; i < 4; i++) {
+      const x = 20 + i * 19;
+      c.beginPath();
+      c.moveTo(x - 9, 76);
+      c.quadraticCurveTo(x - 4, 40, x, 14);
+      c.quadraticCurveTo(x + 4, 40, x + 9, 76);
+      c.closePath();
+      c.fillStyle = grad(x - 9, 14, x + 9, 76, [[0, '#d8b078'], [1, '#8a5f30']]);
+      c.fill();
+    }
+    rr(8, 70, 80, 12, 6, grad(8, 70, 88, 82, [[0, '#96683c'], [1, '#63421e']]));
+  },
+  turret({ grad, rr, ell }) {
+    rr(52, 34, 38, 15, 7, grad(52, 34, 90, 49, [[0, '#5a6a72'], [1, '#22282c']])); // 砲身
+    ell(44, 44, 24, 22, grad(20, 22, 68, 66, [[0, '#c89a5e'], [1, '#7a4e24']])); // 本体
+    ell(36, 34, 10, 6, 'rgba(255,235,200,.55)', -0.4);
+    rr(26, 62, 36, 10, 5, grad(26, 62, 62, 72, [[0, '#96683c'], [1, '#5d3c1e']]));
+    rr(18, 72, 14, 10, 5, '#6e4a2c'); rr(56, 72, 14, 10, 5, '#6e4a2c');
+  },
+  campfire({ c, grad, rr, ell }) {
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2;
+      ell(48 + Math.cos(a) * 30, 72 + Math.sin(a) * 9, 10, 8,
+        grad(38, 64, 58, 80, [[0, '#b8bcc0'], [1, '#6e747a']]));
+    }
+    rr(24, 66, 48, 11, 5, grad(24, 66, 72, 77, [[0, '#96683c'], [1, '#5d3c1e']]));
+    const flame = (w, h, stops) => {
+      c.beginPath();
+      c.moveTo(48 - w, 70);
+      c.bezierCurveTo(48 - w, 70 - h * 0.5, 48 - w * 0.3, 70 - h * 0.72, 48, 70 - h);
+      c.bezierCurveTo(48 + w * 0.3, 70 - h * 0.72, 48 + w, 70 - h * 0.5, 48 + w, 70);
+      c.closePath();
+      c.fillStyle = grad(48, 70 - h, 48, 70, stops);
+      c.fill();
+    };
+    flame(20, 56, [[0, '#f5a83c'], [1, '#d8541e']]);
+    flame(12, 40, [[0, '#ffd76a'], [1, '#f07a28']]);
+    flame(6, 24, [[0, '#fff3b0'], [1, '#ffb03c']]);
+  },
+};
 function pxIconUrl(name) {
   if (pxIconCache[name]) return pxIconCache[name];
-  const base = name.startsWith('rifle') && name !== 'rifle' ? 'rifle' : name;
-  const map = PX_MAPS[base];
-  const cv = document.createElement('canvas');
-  cv.width = 14; cv.height = 14;
-  const c = cv.getContext('2d');
   const tint = { rifle2: '#7fc4e8', rifle3: '#8bc34a', rifle4: '#e6c34a' }[name];
-  map.forEach((row, y) => {
-    [...row].forEach((ch, x) => {
-      if (ch === '.') return;
-      c.fillStyle = (tint && (ch === 'd' || ch === 'b')) ? tint : (PX_PALETTE[ch] || '#f0f');
-      c.fillRect(x, y, 1, 1);
-    });
-  });
-  return (pxIconCache[name] = cv.toDataURL());
+  const base = name.startsWith('rifle') && name !== 'rifle' ? 'rifle' : name;
+  const painter = ICON_PAINTERS[base];
+  if (!painter) return null;
+  return (pxIconCache[name] = smoothIconCanvas((h) => painter(h, tint)));
 }
 const armorIconCache = {};
 function armorIconUrl(def) {
   if (armorIconCache[def.key]) return armorIconCache[def.key];
-  const cv = document.createElement('canvas');
-  cv.width = 14; cv.height = 14;
-  const c = cv.getContext('2d');
-  const R = (x, y, w, h, col) => { c.fillStyle = col; c.fillRect(x, y, w, h); };
-  if (def.slot === 'hat') {
-    R(4, 2, 6, 2, def.color); R(3, 4, 8, 4, def.color);
-    R(3, 7, 8, 1, def.trim); R(1, 8, 12, 2, def.trim);
-    R(6, 3, 2, 3, 'rgba(255,255,255,.35)');
-  } else if (def.slot === 'clothes') {
-    R(1, 3, 3, 5, def.color); R(10, 3, 3, 5, def.color);
-    R(4, 2, 6, 10, def.color); R(5, 2, 4, 2, def.trim);
-    R(4, 9, 6, 1, def.trim); R(6, 4, 1, 5, 'rgba(0,0,0,.25)');
-  } else { // shoes
-    R(2, 3, 3, 7, def.color); R(2, 10, 5, 2, def.color); R(2, 12, 5, 1, def.trim);
-    R(8, 3, 3, 7, def.color); R(8, 10, 5, 2, def.color); R(8, 12, 5, 1, def.trim);
-    R(2, 3, 3, 1, def.trim); R(8, 3, 3, 1, def.trim);
-  }
-  return (armorIconCache[def.key] = cv.toDataURL());
+  const url = smoothIconCanvas(({ c, grad, rr, ell }) => {
+    const main = grad(14, 10, 82, 86, [[0, def.color], [1, def.trim]]);
+    if (def.slot === 'hat') {
+      c.beginPath(); // 帽子の山（丸み）
+      c.moveTo(24, 58);
+      c.bezierCurveTo(24, 28, 36, 14, 48, 14);
+      c.bezierCurveTo(60, 14, 72, 28, 72, 58);
+      c.closePath(); c.fillStyle = main; c.fill();
+      ell(38, 30, 11, 7, 'rgba(255,255,255,.45)', -0.5);
+      rr(12, 56, 72, 14, 7, grad(12, 56, 84, 70, [[0, def.trim], [1, def.color]])); // つば
+    } else if (def.slot === 'clothes') {
+      c.beginPath(); // 服（袖つきの輪郭）
+      c.moveTo(36, 16); c.lineTo(18, 26); c.quadraticCurveTo(12, 30, 15, 44);
+      c.lineTo(26, 48); c.lineTo(26, 80); c.quadraticCurveTo(26, 84, 31, 84);
+      c.lineTo(65, 84); c.quadraticCurveTo(70, 84, 70, 80);
+      c.lineTo(70, 48); c.lineTo(81, 44); c.quadraticCurveTo(84, 30, 78, 26);
+      c.lineTo(60, 16); c.quadraticCurveTo(48, 26, 36, 16);
+      c.closePath(); c.fillStyle = main; c.fill();
+      rr(26, 66, 44, 8, 4, def.trim);
+      ell(40, 38, 9, 16, 'rgba(255,255,255,.28)', 0.2);
+    } else { // 靴
+      for (const x of [16, 52]) {
+        c.beginPath();
+        c.moveTo(x, 20); c.lineTo(x + 18, 20); c.lineTo(x + 18, 56);
+        c.quadraticCurveTo(x + 30, 62, x + 30, 72);
+        c.quadraticCurveTo(x + 30, 80, x + 22, 80);
+        c.lineTo(x, 80); c.closePath();
+        c.fillStyle = main; c.fill();
+        rr(x, 72, 30, 9, 4, def.trim);
+        rr(x, 20, 18, 9, 4, def.trim);
+        ell(x + 7, 42, 4, 14, 'rgba(255,255,255,.3)');
+      }
+    }
+  });
+  return (armorIconCache[def.key] = url);
 }
 function bagIconHtml(iconSpec, cls) {
   const [kind, name] = iconSpec.split(':');
@@ -612,7 +830,7 @@ function initBagUI() {
       .bagSlot.selected { outline: 3px solid #fff; outline-offset: -3px; background: #a5a5a5; }
       .bagSlot.equipped { background: #b8a86a; }
       .bagSlot .bagIcon { position: absolute; left: 50%; top: 44%; transform: translate(-50%,-50%);
-        width: 80%; height: 80%; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
+        width: 80%; height: 80%; object-fit: contain; pointer-events: none; }
       .bagSlot.unowned .bagIcon { filter: grayscale(1); opacity: .25; }
       .bagSlot .bagLabel { position: absolute; left: 2px; bottom: 1px; max-width: 72%;
         font-size: 9px; line-height: 1.1; color: #fff; text-shadow: 1px 1px 0 #222;
@@ -627,7 +845,7 @@ function initBagUI() {
       .bagDetail { width: 196px; flex: none; display: flex; flex-direction: column; gap: 6px;
         background: #b5b5b5; border: 2px solid; border-color: #373737 #fff #fff #373737; padding: 10px; }
       .bagDetailTop { display: flex; gap: 8px; align-items: center; }
-      .bagDetailIcon { width: 44px; height: 44px; object-fit: contain; image-rendering: pixelated;
+      .bagDetailIcon { width: 44px; height: 44px; object-fit: contain;
         background: #8b8b8b; border: 2px solid; border-color: #373737 #fff #fff #373737; padding: 3px; }
       .bagDetailName { font-size: 16px; font-weight: bold; color: #2b2b2b; }
       .bagDetailCount { font-size: 12px; color: #555; }
@@ -649,13 +867,13 @@ function initBagUI() {
       .bagBuildSlot:disabled { cursor: default; }
       .bagBuildSlot:disabled .bagIcon { filter: grayscale(1); opacity: .3; }
       .bagBuildSlot .bagIcon { position: absolute; left: 50%; top: 42%; transform: translate(-50%,-50%);
-        width: 76%; height: 76%; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
+        width: 76%; height: 76%; object-fit: contain; pointer-events: none; }
       .bagBuildSlot .bagLabel { position: absolute; left: 2px; bottom: 1px; font-size: 9px; color: #fff;
         text-shadow: 1px 1px 0 #222; pointer-events: none; white-space: nowrap; }
       .bagBuildSlot .bagCost { position: absolute; right: 2px; bottom: 1px; font-size: 10px; font-weight: bold;
         color: #ffe082; text-shadow: 1px 1px 0 #222; pointer-events: none; }
       #hotbar .slot .hotIcon { position: absolute; left: 50%; top: 42%; transform: translate(-50%,-50%);
-        width: 78%; height: 78%; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
+        width: 78%; height: 78%; object-fit: contain; pointer-events: none; }
       #hotbar .slot .slotNum { position: absolute; left: 4px; top: 2px; font-size: 10px;
         color: #cfd8c3; text-shadow: 1px 1px 0 #222; pointer-events: none; }
       #hotbar .slot .sname { position: absolute; left: 0; right: 0; bottom: 1px; pointer-events: none;
@@ -976,7 +1194,7 @@ function initControlsUI() {
     const style = document.createElement('style');
     style.id = 'controlsStyle';
     style.textContent = `
-      #canvas { image-rendering: pixelated; }
+      #canvas { image-rendering: auto; }
       #stickBase { touch-action: none; user-select: none; -webkit-user-select: none; }
     `;
     document.head.appendChild(style);
@@ -1001,6 +1219,7 @@ function initControlsUI() {
     if (e.pointerId !== stick.id) return;
     stick.active = false; stick.dx = 0; stick.dy = 0; stick.id = null;
     if (knob) knob.style.transform = 'translate(-50%,-50%)';
+    sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める
   };
   base.addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -1103,7 +1322,7 @@ function spriteCanvas(name) {
   c.width = Math.max(1, Math.round(img.naturalWidth * maxH / img.naturalHeight));
   c.height = maxH;
   const g = c.getContext('2d');
-  g.imageSmoothingEnabled = false;
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
   g.drawImage(img, 0, 0, c.width, c.height);
   SPRITE_CACHE[name] = c;
   return c;
@@ -1114,9 +1333,9 @@ function drawSprite(name, cx, bottomY, height, flip) {
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
   const w = height * iw / ih;
   ctx.save();
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   if (flip) { ctx.translate(cx, 0); ctx.scale(-1, 1); ctx.translate(-cx, 0); }
-  ctx.drawImage(img, Math.round(cx - w / 2), Math.round(bottomY - height), Math.round(w), Math.round(height));
+  ctx.drawImage(img, cx - w / 2, bottomY - height, w, height);
   ctx.restore();
   return true;
 }
@@ -1143,13 +1362,27 @@ function drawCactus(x, y, h) {
   rect(x - 7, y - h, 14, h, '#3e7a44');
   rect(x - 20, y - h * 0.7, 9, h * 0.35, '#35703c'); rect(x - 20, y - h * 0.7, 14, 8, '#35703c');
   rect(x + 11, y - h * 0.55, 9, h * 0.3, '#35703c'); rect(x + 5, y - h * 0.55, 14, 8, '#35703c');
+  ell(x - 3, y - h * 0.6, 3, h * 0.3, 'rgba(200,255,200,.35)');
   circle(x, y - h - 2, 5, '#e53935');
 }
 // ---------- 描画ヘルパー ----------
 function hash(n) { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); }
-function rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+function rect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  const r = Math.min(7, Math.abs(w) / 2, Math.abs(h) / 2);
+  if (r < 1.5 || w < 0 || h < 0) { ctx.fillRect(x, y, w, h); return; }
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath(); ctx.fill();
+}
 function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
-function shadow(x, y, r) { ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.fillRect(x - r, y - 5, r * 2, 10); }
+function ell(x, y, rx, ry, color, rot = 0) {
+  ctx.fillStyle = color; ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2); ctx.fill();
+}
+function shadow(x, y, r) { ell(x, y, r, Math.max(4, r * 0.32), 'rgba(0,0,0,.3)'); }
 
 function drawPlayer(p, x, y, t) {
   const bob = Math.abs(Math.sin(p.walk)) * 3 * (p._blend != null ? p._blend : (p.moving ? 1 : 0));
@@ -1199,9 +1432,11 @@ function drawZombie(e, x, y) {
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir * scale, scale);
   rect(-11 + swing * 0.5, 0, 9, 24, '#3d4a3a'); rect(3 - swing * 0.5, 0, 9, 24, '#46543f'); // 脚
   rect(-15, -28, 30, 30, '#6b5a43'); // 胴体
+  ell(-6, -18, 9, 13, 'rgba(255,240,210,.18)', 0.2);
   rect(8, -22 + swing * 0.3, 26, 8, '#7fae56'); // 前へ伸ばした腕
   rect(6, -11 - swing * 0.3, 24, 8, '#74a04e');
   rect(-13, -56, 26, 28, '#7fae56'); // 頭（緑肌）
+  ell(-5, -48, 7, 9, 'rgba(230,255,190,.35)', -0.3);
   rect(-13, -56, 26, 6, '#3c4a34'); // 髪
   rect(3, -44, 5, 5, '#e8f5a0'); rect(-9, -44, 5, 5, '#e8f5a0'); // 目
   rect(0, -34, 11, 4, '#3a2a22'); // 口
@@ -1284,6 +1519,7 @@ function drawMerchant(x, y, t) {
   const bob = Math.sin(t / 600) * 1.5;
   rect(x - 13, y - 40 + bob, 26, 26, '#4a5d7a'); // 体
   rect(x - 10, y - 60 + bob, 20, 20, '#eec39b'); // 顔
+  ell(x - 4, y - 54 + bob, 5, 7, 'rgba(255,255,255,.4)', -0.3);
   rect(x - 8, y - 46 + bob, 16, 12, '#eceff1'); // 白髭
   rect(x - 12, y - 68 + bob, 24, 9, '#37474f'); // 帽子
   queueText('商人', x, y - 74, { size: 15, color: '#ffe082', bg: 'rgba(0,0,0,.55)' });
@@ -1377,9 +1613,12 @@ function drawCar(c, searched) {
   // 車体（前が+x方向）
   ctx.fillStyle = c.color;
   ctx.beginPath();
-  ctx.moveTo(-48, -20); ctx.lineTo(30, -22); ctx.lineTo(48, -14); ctx.lineTo(48, 14);
-  ctx.lineTo(30, 22); ctx.lineTo(-48, 20); ctx.closePath(); ctx.fill();
-  rect(-48, -20, 96, 5, 'rgba(255,255,255,.16)'); // 光沢
+  ctx.moveTo(-44, -20); ctx.lineTo(28, -22);
+  ctx.quadraticCurveTo(48, -20, 48, -8); ctx.lineTo(48, 8);
+  ctx.quadraticCurveTo(48, 20, 28, 22); ctx.lineTo(-44, 20);
+  ctx.quadraticCurveTo(-50, 20, -50, 8); ctx.lineTo(-50, -8);
+  ctx.quadraticCurveTo(-50, -20, -44, -20); ctx.closePath(); ctx.fill();
+  ell(-6, -12, 40, 7, 'rgba(255,255,255,.22)'); // 光沢
   // フロントガラス・屋根・リアガラス
   rect(14, -17, 12, 34, '#9fd4e8');
   rect(-16, -18, 30, 36, c.color);
@@ -1418,16 +1657,20 @@ function drawResource(r, down) {
       ctx.moveTo(r.x, r.y - 28); ctx.lineTo(r.x + 2, r.y - 86); ctx.stroke();
     } else { // 松: 三角2段
       const green = region === 'west' ? '#2e6b34' : '#2f6b3a';
-      ctx.fillStyle = green; ctx.beginPath();
-      ctx.moveTo(r.x - 46, r.y + 2); ctx.lineTo(r.x, r.y - 62); ctx.lineTo(r.x + 46, r.y + 2); ctx.closePath(); ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(r.x - 32, r.y - 44); ctx.lineTo(r.x, r.y - 102); ctx.lineTo(r.x + 32, r.y - 44); ctx.closePath(); ctx.fill();
+      ell(r.x, r.y - 16, 47, 26, green);
+      ell(r.x - 24, r.y - 30, 28, 20, green); ell(r.x + 24, r.y - 30, 28, 20, green);
+      ell(r.x, r.y - 52, 34, 24, green);
+      ell(r.x, r.y - 80, 22, 20, green);
+      ell(r.x - 12, r.y - 66, 13, 9, 'rgba(190,255,190,.28)', -0.4);
       if (region === 'north') circle(r.x, r.y - 96, 13, 'rgba(255,255,255,.92)'); // 雪
     }
   } else if (r.kind === 'rock') {
     ctx.fillStyle = '#8a8a8d'; ctx.beginPath();
-    ctx.moveTo(r.x - 32, r.y + 20); ctx.lineTo(r.x - 20, r.y - 14); ctx.lineTo(r.x + 4, r.y - 30);
-    ctx.lineTo(r.x + 28, r.y - 8); ctx.lineTo(r.x + 30, r.y + 20); ctx.closePath(); ctx.fill();
+    ctx.moveTo(r.x - 32, r.y + 20);
+    ctx.bezierCurveTo(r.x - 34, r.y - 8, r.x - 16, r.y - 28, r.x + 2, r.y - 30);
+    ctx.bezierCurveTo(r.x + 24, r.y - 32, r.x + 34, r.y - 6, r.x + 30, r.y + 20);
+    ctx.closePath(); ctx.fill();
+    ell(r.x - 10, r.y - 16, 13, 8, 'rgba(255,255,255,.4)', -0.4);
     circle(r.x + 8, r.y - 6, 4, '#e6c34a'); circle(r.x - 12, r.y + 4, 3, '#e6c34a');
     if (region === 'north') circle(r.x, r.y - 22, 16, 'rgba(255,255,255,.85)');
   } else if (r.kind === 'berry') {
@@ -1490,10 +1733,16 @@ function drawStructure(s) {
       circle(s.x + Math.cos(a) * 24, s.y + 10 + Math.sin(a) * 10, 8, '#7d7d80');
     }
     rect(s.x - 22, s.y + 4, 44, 8, '#6e4a2c');
-    ctx.fillStyle = '#e67e22'; ctx.beginPath(); // 炎（三角2つ）
-    ctx.moveTo(s.x - 15, s.y + 8); ctx.lineTo(s.x, s.y - 38 * fl); ctx.lineTo(s.x + 15, s.y + 8); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#f5b041'; ctx.beginPath();
-    ctx.moveTo(s.x - 8, s.y + 8); ctx.lineTo(s.x, s.y - 24 * fl); ctx.lineTo(s.x + 8, s.y + 8); ctx.closePath(); ctx.fill();
+    const flamePath = (w, h, col) => { // 炎（曲線）
+      ctx.fillStyle = col; ctx.beginPath();
+      ctx.moveTo(s.x - w, s.y + 8);
+      ctx.bezierCurveTo(s.x - w, s.y + 8 - h * 0.5, s.x - w * 0.3, s.y + 8 - h * 0.72, s.x, s.y + 8 - h);
+      ctx.bezierCurveTo(s.x + w * 0.3, s.y + 8 - h * 0.72, s.x + w, s.y + 8 - h * 0.5, s.x + w, s.y + 8);
+      ctx.closePath(); ctx.fill();
+    };
+    flamePath(16, 46 * fl, '#e67e22');
+    flamePath(10, 32 * fl, '#f5b041');
+    flamePath(5, 19 * fl, '#ffe9a0');
   }
   if (s.hp < s.maxHp && s.kind !== 'campfire') {
     rect(s.x - 24, s.y - 58, 48, 5, 'rgba(0,0,0,.6)');
@@ -1541,7 +1790,8 @@ function draw() {
   viewInfo = { camX, camY, zoom, cssW, cssH };
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.imageSmoothingEnabled = false;
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   // 地面（地域ごとに色が違う。街の外は暗い荒野）
   ctx.fillStyle = '#2c3a28'; ctx.fillRect(0, 0, cssW, cssH);
   ctx.save();
@@ -1838,7 +2088,7 @@ if (new URLSearchParams(location.search).get('test') === '1') {
     setWorldState: (w, s, id) => { world = w; state = s; myId = id;
       snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null; },
     setStick: (dx, dy) => { stick.dx = dx; stick.dy = dy; },
-    queueText, flushText, drawCar, draw,
+    queueText, flushText, drawCar, draw, pxIconUrl, armorIconUrl, stickDirFromOffset, currentMove,
     getTextQueue: () => textQueue,
     textCanvas,
     setViewInfo: (v) => { viewInfo = v; },
