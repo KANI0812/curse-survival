@@ -5,7 +5,12 @@ const wrap = $('rotateWrap'), canvas = $('canvas'), ctx = canvas.getContext('2d'
 const minimap = $('minimap'), mm = minimap.getContext('2d');
 
 let ws = null, myId = null, roomCode = '', world = null, state = null;
-let prevEntities = new Map(), currEntities = new Map(), stateTime = 0, prevStateTime = 0;
+let stateTime = 0;
+// 滑らか表示: スナップショットをバッファして少し遅らせて補間する（他者・敵用）。
+// 自プレイヤーは入力から即座に予測移動し、サーバー位置へ滑らかに補正する。
+const INTERP_DELAY_MS = 140;
+let snapBuffer = [], renderStates = new Map();
+let pred = null, camSmooth = null, lastFrameAt = 0;
 let fxList = [], floaters = [];
 let keys = {}, mouse = { x: 0, y: 0, down: false, seen: false, type: '' };
 let stick = { active: false, dx: 0, dy: 0, id: null };
@@ -73,6 +78,7 @@ function connect(onOpen) {
     if (msg.t === 'world') {
       const firstWorld = !world;
       world = msg.world; myId = msg.you; roomCode = msg.code;
+      snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null;
       $('lobby').classList.add('hidden');
       $('game').classList.remove('hidden');
       $('roomInfo').textContent = `部屋コード: ${roomCode}`;
@@ -81,11 +87,8 @@ function connect(onOpen) {
       return;
     }
     if (msg.t === 'state') {
-      prevEntities = currEntities; prevStateTime = stateTime;
-      currEntities = new Map();
-      for (const p of msg.players) currEntities.set('p' + p.id, p);
-      for (const e of msg.enemies) currEntities.set('e' + e.id, e);
       state = msg; stateTime = performance.now();
+      recordSnapshot(msg, stateTime);
       handleEvents(msg);
       updateHud();
     }
@@ -95,6 +98,147 @@ function connect(onOpen) {
   };
 }
 function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function recordSnapshot(msg, now) {
+  const entities = new Map();
+  for (const pl of msg.players || []) entities.set('p' + pl.id, pl);
+  for (const e of msg.enemies || []) entities.set('e' + e.id, e);
+  snapBuffer.push({ time: now, entities });
+  while (snapBuffer.length > 14 || (snapBuffer.length > 2 && now - snapBuffer[0].time > 1200)) snapBuffer.shift();
+  for (const [key, rs] of renderStates) if (now - rs.seen > 4000) renderStates.delete(key);
+}
+function angleLerp(a, b, t) {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+// バッファ内のスナップショット間を補間した表示位置。スポーン/テレポートは即表示。
+function bufferPos(key, cur, now) {
+  const pos = bufferPosInner(key, cur, now);
+  if (!pos.snap && Math.hypot(cur.x - pos.x, cur.y - pos.y) > 260) {
+    return { x: cur.x, y: cur.y, aim: cur.aim, snap: true }; // テレポート/復活は即表示
+  }
+  return pos;
+}
+function bufferPosInner(key, cur, now) {
+  const target = now - INTERP_DELAY_MS;
+  let before = null, beforePrev = null, after = null;
+  for (const snap of snapBuffer) {
+    const ent = snap.entities.get(key);
+    if (!ent) continue;
+    if (snap.time <= target) { beforePrev = before; before = { time: snap.time, ent }; }
+    else { after = { time: snap.time, ent }; break; }
+  }
+  if (!before) return { x: cur.x, y: cur.y, aim: cur.aim, snap: true };
+  if (after) {
+    const dist = Math.hypot(after.ent.x - before.ent.x, after.ent.y - before.ent.y);
+    if (dist > 260) return { x: after.ent.x, y: after.ent.y, aim: after.ent.aim, snap: true };
+    const a = Math.min(1, Math.max(0, (target - before.time) / Math.max(1, after.time - before.time)));
+    return { x: before.ent.x + (after.ent.x - before.ent.x) * a,
+      y: before.ent.y + (after.ent.y - before.ent.y) * a,
+      aim: angleLerp(before.ent.aim || 0, after.ent.aim || 0, a) };
+  }
+  // 最新スナップショットより先は、直前の速度で少しだけ外挿して止める（受信の揺れ対策）
+  if (beforePrev && before.time > beforePrev.time) {
+    const vx = (before.ent.x - beforePrev.ent.x) / ((before.time - beforePrev.time) / 1000);
+    const vy = (before.ent.y - beforePrev.ent.y) / ((before.time - beforePrev.time) / 1000);
+    if (Math.hypot(vx, vy) < 420) {
+      const extra = Math.min(0.1, Math.max(0, (target - before.time) / 1000));
+      return { x: before.ent.x + vx * extra, y: before.ent.y + vy * extra, aim: before.ent.aim };
+    }
+  }
+  return { x: before.ent.x, y: before.ent.y, aim: before.ent.aim };
+}
+// 表示用の個体状態（位置・歩行位相・向き）をフレームごとに滑らかに更新する
+function renderView(key, cur, now, dt, isPlayer) {
+  const isSelf = isPlayer && cur.id === myId && pred && !cur.dead;
+  const pos = isSelf ? { x: pred.x, y: pred.y, aim: currentAim(cur) } : bufferPos(key, cur, now);
+  let rs = renderStates.get(key);
+  if (!rs || pos.snap || Math.hypot(pos.x - rs.x, pos.y - rs.y) > 300) {
+    rs = { x: pos.x, y: pos.y, walk: cur.walk || 0, blend: 0, aim: pos.aim || 0, seen: now };
+    renderStates.set(key, rs);
+  } else {
+    const dist = Math.hypot(pos.x - rs.x, pos.y - rs.y);
+    rs.x = pos.x; rs.y = pos.y; rs.seen = now;
+    // 歩行アニメは実際に動いた距離に比例させる（10Hzのwalk値の飛びをなくす）
+    rs.walk += dist / (isPlayer ? 19 : 11);
+    const speed = dist / Math.max(0.001, dt);
+    const blendTarget = speed > 14 ? 1 : 0;
+    rs.blend += (blendTarget - rs.blend) * (1 - Math.exp(-dt * 10));
+    rs.aim = angleLerp(rs.aim, pos.aim || 0, 1 - Math.exp(-dt * (isSelf ? 20 : 12)));
+  }
+  return { ...cur, x: rs.x, y: rs.y, walk: rs.walk, aim: rs.aim,
+    moving: rs.blend > 0.12, _blend: rs.blend };
+}
+// 自プレイヤーの衝突（サーバーと同じ判定をクライアントでも行い、めり込みを防ぐ）
+function collideClient(ent) {
+  const r = 18;
+  ent.x = Math.max(r, Math.min(world.w - r, ent.x));
+  ent.y = Math.max(r, Math.min(world.h - r, ent.y));
+  for (const c of [{ x: world.plaza.x, y: world.plaza.y, r: 95 }, { x: world.base.x, y: world.base.y, r: 46 }]) {
+    const d = Math.hypot(ent.x - c.x, ent.y - c.y);
+    if (d < c.r + r && d > 0.01) {
+      ent.x = c.x + ((ent.x - c.x) / d) * (c.r + r);
+      ent.y = c.y + ((ent.y - c.y) / d) * (c.r + r);
+    }
+  }
+  const solids = [];
+  for (const b of world.buildings) {
+    if (Math.abs(ent.x - b.x) > b.w / 2 + 60 || Math.abs(ent.y - b.y) > b.h / 2 + 60) continue;
+    const t = 9, segW = (b.w / 2 - 28) / 2;
+    solids.push({ x: b.x, y: b.y - b.h / 2, hw: b.w / 2, hh: t });
+    solids.push({ x: b.x - b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
+    solids.push({ x: b.x + b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
+    solids.push({ x: b.x - 28 - segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    solids.push({ x: b.x + 28 + segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    for (const pr of b.props || []) solids.push({ x: pr.x, y: pr.y, hw: pr.w / 2, hh: pr.h / 2 });
+  }
+  for (const st of (state && state.structures) || []) {
+    if (st.kind === 'campfire' || st.kind === 'gate') continue;
+    solids.push({ x: st.x, y: st.y, hw: st.w / 2, hh: st.h / 2 });
+  }
+  for (const sd of solids) {
+    const dx = ent.x - sd.x, dy = ent.y - sd.y;
+    if (Math.abs(dx) < sd.hw + r && Math.abs(dy) < sd.hh + r) {
+      const pushX = sd.hw + r - Math.abs(dx), pushY = sd.hh + r - Math.abs(dy);
+      if (pushX < pushY) ent.x = sd.x + Math.sign(dx || 1) * (sd.hw + r);
+      else ent.y = sd.y + Math.sign(dy || 1) * (sd.hh + r);
+    }
+  }
+}
+// 自プレイヤーの予測移動: 入力で即座に動かし、サーバー位置とは滑らかに補正する
+function updatePrediction(p, dt) {
+  if (!pred || p.dead || Math.hypot(pred.x - p.x, pred.y - p.y) > 260) {
+    pred = { x: p.x, y: p.y, vx: 0, vy: 0 };
+    return pred;
+  }
+  const mv = currentMove();
+  const sp = 143 * (keys['shift'] ? 1.45 : 1); // サーバーのPLAYER_SPEEDと同じ
+  const k = 1 - Math.exp(-dt * 16); // 加減速を少しだけ滑らかに（反応は即時）
+  pred.vx += (mv.dx * sp - pred.vx) * k;
+  pred.vy += (mv.dy * sp - pred.vy) * k;
+  pred.x += pred.vx * dt;
+  pred.y += pred.vy * dt;
+  collideClient(pred);
+  // 補正: 移動中は通信遅延分のずれを許容し、大きくずれた分だけ滑らかに寄せる。
+  // 停止中はサーバー位置へゆっくり収束させる。ワープはしない。
+  const ex = p.x - pred.x, ey = p.y - pred.y;
+  const err = Math.hypot(ex, ey);
+  const inputSpeed = Math.hypot(mv.dx, mv.dy) * sp;
+  if (inputSpeed < 5 && Math.hypot(pred.vx, pred.vy) < 24 && err > 0.5) {
+    const pull = 1 - Math.exp(-dt * 4);
+    pred.x += ex * pull;
+    pred.y += ey * pull;
+    collideClient(pred);
+  } else if (err > 56) {
+    const pull = (err - 56) * (1 - Math.exp(-dt * 6));
+    pred.x += (ex / err) * pull;
+    pred.y += (ey / err) * pull;
+    collideClient(pred);
+  }
+  return pred;
+}
 
 function myClientId() {
   let id = localStorage.getItem('cs_client_id');
@@ -136,7 +280,10 @@ function handleEvents(msg) {
     else if (fx.type === 'openMerchant' && fx.to === myId) openPanel('merchantPanel');
     else if (fx.type === 'hurt' && fx.to === myId) hurtFlash = 1;
     else if (fx.type === 'hit') floaters.push({ x: fx.x, y: fx.y, text: fx.dmg, born: performance.now() });
-    else fxList.push(fx);
+    else {
+      if (fx.type === 'swing' && fx.pid === myId && pred) { fx.x = pred.x; fx.y = pred.y; }
+      fxList.push(fx);
+    }
   }
 }
 let toastTimer = null;
@@ -832,6 +979,8 @@ function currentMove() {
 }
 function aimInfo(p) {
   // 攻撃方向を返す。PCはマウス方向、スマホは近くの敵へ自動照準
+  const px = (p.id === myId && pred) ? pred.x : p.x;
+  const py = (p.id === myId && pred) ? pred.y : p.y;
   const cssW = Number(canvas.dataset.cssW) || 800, cssH = Number(canvas.dataset.cssH) || 450;
   if (mouse.seen && mouse.type === 'mouse') {
     return { angle: Math.atan2(mouse.y - cssH / 2, mouse.x - cssW / 2),
@@ -841,10 +990,12 @@ function aimInfo(p) {
   if (state) {
     let best = null, bestD = 560;
     for (const e of state.enemies) {
-      const d = Math.hypot(e.x - p.x, e.y - p.y);
-      if (d < bestD) { best = e; bestD = d; }
+      const rs = renderStates.get('e' + e.id);
+      const ex = rs ? rs.x : e.x, ey = rs ? rs.y : e.y;
+      const d = Math.hypot(ex - px, ey - py);
+      if (d < bestD) { best = { ...e, x: ex, y: ey }; bestD = d; }
     }
-    if (best) return { angle: Math.atan2(best.y - p.y, best.x - p.x),
+    if (best) return { angle: Math.atan2(best.y - py, best.x - px),
       mode: 'enemy', target: best };
   }
   const mv = currentMove();
@@ -852,8 +1003,15 @@ function aimInfo(p) {
   return { angle, mode: 'dir', target: null };
 }
 function currentAim(p) { return aimInfo(p).angle; }
+function sendInput() {
+  const p = me(); if (!p) return;
+  const mv = currentMove();
+  send({ t: 'input', dx: +mv.dx.toFixed(2), dy: +mv.dy.toFixed(2),
+    aim: +currentAim(p).toFixed(3), dash: !!(keys['shift']) });
+}
 function doAttack() {
   const p = me(); if (!p || p.dead) return;
+  sendInput(); // 攻撃前に最新の向き・入力をサーバーへ伝える
   if (buildKind) {
     send({ t: 'build', kind: buildKind, vertical: buildVertical });
     return;
@@ -936,7 +1094,7 @@ function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.ar
 function shadow(x, y, r) { ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.fillRect(x - r, y - 5, r * 2, 10); }
 
 function drawPlayer(p, x, y, t) {
-  const bob = p.moving ? Math.abs(Math.sin(p.walk)) * 3 : 0;
+  const bob = Math.abs(Math.sin(p.walk)) * 3 * (p._blend != null ? p._blend : (p.moving ? 1 : 0));
   const aim = p.aim;
   const back = Math.sin(aim) < -0.55, front = Math.sin(aim) > 0.55;
   const flip = Math.cos(aim) < 0;
@@ -978,10 +1136,11 @@ function drawPlayer(p, x, y, t) {
   if (p.dead) { ctx.fillStyle = '#fff'; ctx.font = 'bold 16px sans-serif'; ctx.fillText('倒れている…', x, y - 52); }
 }
 function drawZombie(e, x, y) {
-  const bob = Math.abs(Math.sin(e.walk)) * 2.5;
+  const blend = e._blend != null ? e._blend : 1;
+  const bob = Math.abs(Math.sin(e.walk)) * 2.5 * blend;
   const scale = 1 + ((e.mult || 1) - 1) * 0.14;
   const dir = Math.cos(e.aim) < 0 ? -1 : 1;
-  const swing = Math.sin(e.walk) * 6;
+  const swing = Math.sin(e.walk) * 6 * blend;
   shadow(x, y + 24, 18 * scale);
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir * scale, scale);
   // 脚（歩行で前後）
@@ -1009,10 +1168,11 @@ function drawZombie(e, x, y) {
   if (e.hurt) circle(x, y - 16, 34, 'rgba(255,60,40,.3)');
 }
 function drawSkeleton(e, x, y) {
-  const bob = Math.abs(Math.sin(e.walk)) * 2.5;
+  const blend = e._blend != null ? e._blend : 1;
+  const bob = Math.abs(Math.sin(e.walk)) * 2.5 * blend;
   const sScale = 1 + ((e.mult || 1) - 1) * 0.14;
   const dir = Math.cos(e.aim) < 0 ? -1 : 1;
-  const swing = Math.sin(e.walk) * 6;
+  const swing = Math.sin(e.walk) * 6 * blend;
   shadow(x, y + 24, 16 * sScale);
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir * sScale, sScale);
   const bone = '#e8e2d4', shade = '#c9c0aa';
@@ -1046,7 +1206,7 @@ function enemyHpBar(e, x, y) {
   rect(x - 20, y - 50, 40 * Math.max(0, e.hp / e.maxHp), 5, '#e53935');
 }
 function drawBoss(e, x, y, t) {
-  const bob = Math.abs(Math.sin(e.walk * 0.7)) * 3;
+  const bob = Math.abs(Math.sin(e.walk * 0.7)) * 3 * (e._blend != null ? e._blend : 1);
   circle(x, y + 54, 48, 'rgba(0,0,0,.4)');
   if (e.shockTele) {
     ctx.strokeStyle = `rgba(124,252,0,${0.5 + Math.sin(t / 90) * 0.4})`;
@@ -1451,26 +1611,28 @@ function lightSprite(color) {
 }
 
 // ---------- メイン描画 ----------
-function interpPos(key, cur) {
-  const prev = prevEntities.get(key);
-  if (!prev || !prevStateTime) return { x: cur.x, y: cur.y };
-  const span = Math.max(1, stateTime - prevStateTime);
-  const alpha = Math.min(1, (performance.now() - stateTime) / span + 0.0);
-  const a = Math.min(1, alpha + 0.55); // 少し先行させて遅延感を減らす
-  return { x: prev.x + (cur.x - prev.x) * a, y: prev.y + (cur.y - prev.y) * a };
-}
-
 function draw() {
   requestAnimationFrame(draw);
   if (!world || !state) return;
   const p = me(); if (!p) return;
   const now = performance.now();
+  const dt = Math.min(0.05, Math.max(0.001, (now - (lastFrameAt || now)) / 1000));
+  lastFrameAt = now;
   const cssW = Number(canvas.dataset.cssW) || wrap.clientWidth;
   const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight;
   const dpr = Number(canvas.dataset.dpr) || 1;
   const zoom = Math.max(0.6, Math.min(1.25, cssH / 760));
-  const myPos = interpPos('p' + p.id, p);
-  const camX = myPos.x - cssW / zoom / 2, camY = myPos.y - cssH / zoom / 2;
+  // 自プレイヤーは予測位置、カメラは滑らかに追従（急な揺れをなくす）
+  const myPos = updatePrediction(p, dt);
+  const camTargetX = myPos.x - cssW / zoom / 2, camTargetY = myPos.y - cssH / zoom / 2;
+  if (!camSmooth || Math.hypot(camTargetX - camSmooth.x, camTargetY - camSmooth.y) > 320) {
+    camSmooth = { x: camTargetX, y: camTargetY };
+  } else {
+    const ck = 1 - Math.exp(-dt * 12);
+    camSmooth.x += (camTargetX - camSmooth.x) * ck;
+    camSmooth.y += (camTargetY - camSmooth.y) * ck;
+  }
+  const camX = camSmooth.x, camY = camSmooth.y;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1623,7 +1785,7 @@ function draw() {
   // 建築プレビュー
   if (buildKind && !p.dead) {
     const aim = currentAim(p);
-    const bx = p.x + Math.cos(aim) * 78, by = p.y + Math.sin(aim) * 78;
+    const bx = myPos.x + Math.cos(aim) * 78, by = myPos.y + Math.sin(aim) * 78;
     const horiz = !buildVertical;
     const bw = buildKind === 'campfire' || buildKind === 'turret' ? 52 : (horiz ? 96 : 34);
     const bh = buildKind === 'campfire' || buildKind === 'turret' ? 52 : (horiz ? 34 : 96);
@@ -1635,8 +1797,14 @@ function draw() {
 
   // キャラクター（y順）
   const chars = [];
-  for (const e of state.enemies) chars.push({ kind: e.kind, e, pos: interpPos('e' + e.id, e) });
-  for (const pl of state.players) chars.push({ kind: 'player', e: pl, pos: interpPos('p' + pl.id, pl) });
+  for (const e of state.enemies) {
+    const view = renderView('e' + e.id, e, now, dt, false);
+    chars.push({ kind: e.kind, e: view, pos: view });
+  }
+  for (const pl of state.players) {
+    const view = renderView('p' + pl.id, pl, now, dt, true);
+    chars.push({ kind: 'player', e: view, pos: view });
+  }
   chars.sort((a, b) => a.pos.y - b.pos.y);
   for (const c of chars) {
     if (!inView(c.pos.x, c.pos.y, 260)) continue;
@@ -1703,7 +1871,7 @@ function draw() {
   if (hurtFlash > 0) {
     ctx.fillStyle = `rgba(220,40,30,${hurtFlash * 0.28})`;
     ctx.fillRect(0, 0, cssW, cssH);
-    hurtFlash = Math.max(0, hurtFlash - 0.04);
+    hurtFlash = Math.max(0, hurtFlash - dt * 2.4);
   }
   // ミニマップは毎フレーム描かず間引く
   if (now - lastMinimapAt > 200) { lastMinimapAt = now; drawMinimap(p); }
@@ -1748,8 +1916,10 @@ function drawMinimap(p) {
     mm.fillText('王', e.x * sx, e.y * sy + 3);
   }
   for (const pl of state.players) {
+    const px = (pl.id === myId && pred) ? pred.x : pl.x;
+    const py = (pl.id === myId && pred) ? pred.y : pl.y;
     mm.fillStyle = pl.color;
-    mm.beginPath(); mm.arc(pl.x * sx, pl.y * sy, pl.id === myId ? 4 : 3.2, 0, Math.PI * 2); mm.fill();
+    mm.beginPath(); mm.arc(px * sx, py * sy, pl.id === myId ? 4 : 3.2, 0, Math.PI * 2); mm.fill();
     mm.strokeStyle = '#fff'; mm.lineWidth = 1; mm.stroke();
   }
 }
@@ -1757,12 +1927,9 @@ function drawMinimap(p) {
 // 入力送信ループ
 setInterval(() => {
   if (!ws || ws.readyState !== 1 || !world || !state) return;
-  const p = me(); if (!p) return;
-  const mv = currentMove();
-  send({ t: 'input', dx: +mv.dx.toFixed(2), dy: +mv.dy.toFixed(2),
-    aim: +currentAim(p).toFixed(3), dash: !!(keys['shift']) });
+  sendInput();
   if ((attackHeld || mouse.down) && performance.now() - lastAttackSent > 190) doAttack();
-}, 66);
+}, 50);
 
 initControlsUI();
 applyRotate();
@@ -1774,4 +1941,12 @@ if (new URLSearchParams(location.search).get('test') === '1') {
   window.__csTest = (action, opts = {}) => send({ t: 'test', action, ...opts });
   window.__csWorld = () => world;
   window.__csState = () => state;
+  window.__csDebug = {
+    recordSnapshot, bufferPos, renderView, updatePrediction, collideClient,
+    setWorldState: (w, s, id) => { world = w; state = s; myId = id;
+      snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null; },
+    setStick: (dx, dy) => { stick.dx = dx; stick.dy = dy; },
+    getPred: () => pred,
+    setPred: (v) => { pred = v; },
+  };
 }
