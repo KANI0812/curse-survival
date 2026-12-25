@@ -683,7 +683,7 @@ function staticSolidsFor(world) {
     list.push({ x: b.x + DOOR_HALF + segW, y: b.y + b.h / 2, hw: segW, hh: t });
     for (const pr of b.props || []) list.push({ x: pr.x, y: pr.y, hw: pr.w / 2, hh: pr.h / 2 });
   }
-  for (const c of world.cars) list.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 });
+  for (const c of world.cars) list.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2, car: c });
   for (const r of world.resources) {
     const d = RES_SOLID[r.kind];
     if (d) list.push({ x: r.x, y: r.y + d.dy, cr: d.r, res: r });
@@ -917,7 +917,7 @@ function segmentRectT(x1, y1, x2, y2, s) {
   return tMin;
 }
 // 弾が最初に当たる障害物までの距離。見えない判定で消えないよう、判定は見た目より少し小さくする。
-function bulletObstacleDist(room, x1, y1, x2, y2, ignoreStructId = null) {
+function bulletObstacleDist(room, x1, y1, x2, y2, ignoreStructId = null, ignoreCarId = null) {
   const len = Math.hypot(x2 - x1, y2 - y1);
   if (len < 0.01) return Infinity;
   let best = Infinity;
@@ -933,6 +933,7 @@ function bulletObstacleDist(room, x1, y1, x2, y2, ignoreStructId = null) {
   for (const s of solidsFor(room, true, true, query)) {
     if (s.res && s.res.hp <= 0) continue;
     if (ignoreStructId && s.struct && s.struct.id === ignoreStructId) continue;
+    if (ignoreCarId && s.car && s.car.id === ignoreCarId) continue; // 調べる対象の車自身で遮らない
     if (s.cr) consider(segmentCircleT(x1, y1, x2, y2, s.x, s.y, s.cr * 0.85));
     else consider(segmentRectT(x1, y1, x2, y2,
       { x: s.x, y: s.y, hw: Math.max(1, s.hw - 2), hh: Math.max(1, s.hh - 2) }));
@@ -959,10 +960,10 @@ function raycastShot(room, ox, oy, angle, range) {
   const d = Math.min(range, obstacleDist);
   return { enemy: null, dist: d, endX: ox + Math.cos(angle) * d, endY: oy + Math.sin(angle) * d };
 }
-function segmentBlocked(room, a, b) {
+function segmentBlocked(room, a, b, ignoreCarId = null) {
   // 噴水または壁が間にあるか（衝撃波回避用）。線分判定で取りこぼさない。
   const len = Math.hypot(b.x - a.x, b.y - a.y);
-  return bulletObstacleDist(room, a.x, a.y, b.x, b.y) < len - 6;
+  return bulletObstacleDist(room, a.x, a.y, b.x, b.y, null, ignoreCarId) < len - 6;
 }
 
 // ---- アクション ----
@@ -1119,7 +1120,7 @@ function playerInteract(room, p) {
   for (const s of room.world.cars) {
     if (s.searched) continue;
     const d = Math.max(0, dist(p, s) - Math.max(s.w, s.h) / 2);
-    if (d < bestD && !segmentBlocked(room, p, s)) { best = s; bestD = d; } // 壁越しに調べられない
+    if (d < bestD && !segmentBlocked(room, p, s, s.id)) { best = s; bestD = d; } // 壁越し不可（車自身は除く）
   }
   if (best) {
     best.searched = true;

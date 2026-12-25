@@ -125,9 +125,12 @@ function flushText() {
     @media (max-height: 500px) {
       #hotbar .slot, #btnBag { width: 48px; height: 48px; }
       #btnAttack { width: 84px; height: 84px; bottom: calc(78px + env(safe-area-inset-bottom)); }
-      #btnInteract { bottom: calc(92px + env(safe-area-inset-bottom)); }
-      #btnBuild { bottom: calc(172px + env(safe-area-inset-bottom)); }
-      #dpad { width: 132px; height: 132px; bottom: calc(76px + env(safe-area-inset-bottom)); }
+      #btnInteract { right: calc(114px + env(safe-area-inset-right));
+        bottom: calc(100px + env(safe-area-inset-bottom)); }
+      /* 建築ボタンはミニマップの下に重ならないよう左へ、十字キーはホットバーより上に */
+      #btnBuild { right: calc(190px + env(safe-area-inset-right));
+        bottom: calc(180px + env(safe-area-inset-bottom)); }
+      #dpad { width: 132px; height: 132px; bottom: calc(96px + env(safe-area-inset-bottom)); }
       .dpadBtn, .dpadCenter { width: 44px; height: 44px; }
       #dpadUp { left: 44px; } #dpadDown { left: 44px; }
       #dpadLeft { top: 44px; } #dpadRight { top: 44px; }
@@ -147,7 +150,41 @@ function flushText() {
       #btnInteract { bottom: calc(170px + env(safe-area-inset-bottom)); }
       #btnBuild { bottom: calc(258px + env(safe-area-inset-bottom)); }
       #eventLog { top: calc(112px + env(safe-area-inset-top)); }
-    }`;
+      /* 縦画面でもステータスが折り返してミニマップ等と重ならないようにする */
+      #bars { flex-wrap: nowrap; gap: 4px; }
+      #bars .barRow { padding: 4px 7px 4px 5px; gap: 3px; }
+      #bars .barLabel { font-size: 13px; }
+      #bars .bar { width: 38px; }
+      #bars .barNum { font-size: 11px; }
+      #hotbar .slot, #btnBag { width: 48px; height: 48px; }
+      #btnInteract { right: calc(114px + env(safe-area-inset-right)); }
+    }
+    /* 90度回転モード: ビューポートは縦向きのままなので、縦画面用メディアクエリと
+       物理セーフエリアをそのまま使うとボタンがずれる。回転後の横画面配置に戻し、
+       セーフエリアも回転後の辺（上=物理右・右=物理下・下=物理左・左=物理上）に合わせる */
+    #rotateWrap.rotated #bars { top: calc(8px + env(safe-area-inset-right)); }
+    #rotateWrap.rotated #hudTop { right: calc(12px + env(safe-area-inset-bottom));
+      top: calc(8px + env(safe-area-inset-right)); }
+    #rotateWrap.rotated #rotateBtnGame { left: calc(12px + env(safe-area-inset-top));
+      top: calc(8px + env(safe-area-inset-right)); }
+    #rotateWrap.rotated #minimap { top: calc(54px + env(safe-area-inset-right));
+      right: calc(12px + env(safe-area-inset-bottom)); }
+    #rotateWrap.rotated #eventLog { top: calc(60px + env(safe-area-inset-right));
+      left: calc(12px + env(safe-area-inset-top)); }
+    #rotateWrap.rotated #hotbarWrap { bottom: calc(14px + env(safe-area-inset-left)); }
+    #rotateWrap.rotated #hotbar .slot, #rotateWrap.rotated #btnBag { width: 48px; height: 48px; }
+    #rotateWrap.rotated #dpad { left: calc(14px + env(safe-area-inset-top));
+      bottom: calc(76px + env(safe-area-inset-left)); width: 132px; height: 132px; }
+    #rotateWrap.rotated .dpadBtn, #rotateWrap.rotated .dpadCenter { width: 44px; height: 44px; }
+    #rotateWrap.rotated #dpadUp { left: 44px; } #rotateWrap.rotated #dpadDown { left: 44px; }
+    #rotateWrap.rotated #dpadLeft { top: 44px; } #rotateWrap.rotated #dpadRight { top: 44px; }
+    #rotateWrap.rotated .dpadCenter { left: 44px; top: 44px; }
+    #rotateWrap.rotated #btnAttack { right: calc(18px + env(safe-area-inset-bottom));
+      bottom: calc(78px + env(safe-area-inset-left)); width: 84px; height: 84px; }
+    #rotateWrap.rotated #btnInteract { right: calc(114px + env(safe-area-inset-bottom));
+      bottom: calc(92px + env(safe-area-inset-left)); }
+    #rotateWrap.rotated #btnBuild { right: calc(24px + env(safe-area-inset-bottom));
+      bottom: calc(172px + env(safe-area-inset-left)); }`;
   if (document.head) document.head.appendChild(st);
 })();
 
@@ -2782,6 +2819,7 @@ function draw() {
   const zoom = Math.max(0.6, Math.min(1.25, cssH / 760));
   // 自プレイヤーは予測位置。カメラは青鬼風に直線追従（整数ピクセルに丸めてカクカク、揺れない）
   const myPos = updatePrediction(p, dt);
+  updateContextButton(p); // 予測位置で毎フレーム判定し、車・商人の近くで遅れず出す
   const camTargetX = myPos.x - cssW / zoom / 2, camTargetY = myPos.y - cssH / zoom / 2;
   camSmooth = { x: Math.round(camTargetX), y: Math.round(camTargetY) };
   const camX = camSmooth.x, camY = camSmooth.y;
