@@ -110,9 +110,9 @@ $('rotateBtnGame').onclick = () => { rotated = !rotated; applyRotate(); };
 
 function resize() {
   const w = wrap.clientWidth, h = wrap.clientHeight;
-  // 軽量化: 世界の内部解像度をCSSサイズの0.4倍にして拡大表示する（粗めで軽い）。
+  // 軽量化: 世界の内部解像度をCSSサイズの0.2倍にして拡大表示する（画素数は従来の1/4）。
   // 文字レイヤーだけは実解像度（最大2倍）で描いてくっきりさせる。
-  const scale = 0.4;
+  const scale = 0.2;
   canvas.width = Math.max(2, Math.round(w * scale));
   canvas.height = Math.max(2, Math.round(h * scale));
   canvas.dataset.cssW = w; canvas.dataset.cssH = h; canvas.dataset.dpr = scale;
