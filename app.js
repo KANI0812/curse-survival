@@ -48,7 +48,7 @@ function flushText() {
 (function () {
   const st = document.createElement('style'); st.id = 'simpleUiStyle';
   st.textContent = `
-    #game, #canvas { touch-action: none; }
+    #game, #canvas { touch-action: none; -webkit-touch-callout: none; }
     /* 上部中央: HP・空腹・渇きのアイコン＋バーだけ */
     #bars { left: 50%; transform: translateX(-50%); top: calc(8px + env(safe-area-inset-top));
       width: auto; max-width: 96%; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
@@ -70,7 +70,7 @@ function flushText() {
     /* ミニマップは小さく隅に。タップで拡大 */
     #minimap { top: calc(54px + env(safe-area-inset-top)); right: 12px; opacity: .9;
       border-radius: 12px; cursor: pointer; }
-    #minimap.expanded { width: 240px !important; height: 160px !important; opacity: 1; z-index: 8; }
+    #minimap.expanded { width: 240px !important; height: 176px !important; opacity: 1; z-index: 8; }
     #eventLog { top: calc(60px + env(safe-area-inset-top)); left: 12px; font-size: 12px;
       line-height: 1.5; max-width: 46vw; }
     #eventLog div { background: rgba(0,0,0,.4); border-radius: 999px; padding: 2px 10px;
@@ -84,7 +84,7 @@ function flushText() {
     #hotbar .slot { width: 54px; height: 54px; border-radius: 12px; touch-action: none; }
     #hotbar .slot.selected { border-color: #ffd54f; box-shadow: 0 0 0 2px rgba(255,213,79,.55); }
     .slot .sname { font-size: 10px; } .slot .count { font-size: 13px; }
-    /* 十字キー: 左下に半透明の十字（上下左右のみ・斜めなし） */
+    /* 十字キー: 左下に半透明の8方向キー（縦横＋斜め） */
     #stickBase { display: none !important; }
     #dpad { position: absolute; left: calc(14px + env(safe-area-inset-left));
       bottom: calc(84px + env(safe-area-inset-bottom)); width: 156px; height: 156px;
@@ -97,6 +97,9 @@ function flushText() {
       border-color: rgba(255,213,79,.9); color: #fff; }
     #dpadUp { left: 52px; top: 0; } #dpadDown { left: 52px; bottom: 0; }
     #dpadLeft { left: 0; top: 52px; } #dpadRight { right: 0; top: 52px; }
+    #dpadUp-left { left: 0; top: 0; } #dpadUp-right { right: 0; top: 0; }
+    #dpadDown-left { left: 0; bottom: 0; } #dpadDown-right { right: 0; bottom: 0; }
+    .dpadBtn.diag { font-size: 17px; background: rgba(255,255,255,.06); }
     .dpadCenter { position: absolute; left: 52px; top: 52px; width: 52px; height: 52px;
       background: rgba(255,255,255,.06); border-radius: 12px; pointer-events: none; }
     /* 右下: 大きな攻撃ボタン1つ＋文脈ボタン（必要なときだけ）＋建築アイコン */
@@ -135,7 +138,16 @@ function flushText() {
       #dpad { opacity: .55; } #dpad:hover { opacity: 1; }
       #btnAttack, #btnBuild { opacity: .6; } #btnAttack:hover, #btnBuild:hover { opacity: 1; }
     }
-    .bagIcon,.hotIcon,.bagDetailIcon{image-rendering:pixelated}`;
+    .bagIcon,.hotIcon,.bagDetailIcon{image-rendering:pixelated}
+    @media (max-aspect-ratio: 3/4) {
+      #bars { top: calc(56px + env(safe-area-inset-top)); }
+      #minimap { top: calc(112px + env(safe-area-inset-top)); }
+      #dpad { bottom: calc(150px + env(safe-area-inset-bottom)); }
+      #btnAttack { bottom: calc(154px + env(safe-area-inset-bottom)); }
+      #btnInteract { bottom: calc(170px + env(safe-area-inset-bottom)); }
+      #btnBuild { bottom: calc(258px + env(safe-area-inset-bottom)); }
+      #eventLog { top: calc(112px + env(safe-area-inset-top)); }
+    }`;
   if (document.head) document.head.appendChild(st);
 })();
 
@@ -148,24 +160,31 @@ let snapBuffer = [], renderStates = new Map();
 let pred = null, camSmooth = null, lastFrameAt = 0;
 let fxList = [], floaters = [];
 let keys = {}, mouse = { x: 0, y: 0, down: false, seen: false, type: '' };
-let dpad = { dir: null, id: null }; // 十字キー（上下左右のみ）
-let keyDirStack = []; // PC: 最後に押した方向を優先（斜めにしない）
-let myDir = 'down'; // 自プレイヤーの向き（4方向）
+let dpad = { dir: null, id: null, altId: null, altDir: null }; // 十字キー（8方向・2本指対応）
+let keyDirStack = []; // PCキー押下履歴（同時押しで斜め）
+let myDir = 'down'; // 自プレイヤーの向き（8方向）
 const DIR_VEC = { up: { dx: 0, dy: -1 }, down: { dx: 0, dy: 1 },
-  left: { dx: -1, dy: 0 }, right: { dx: 1, dy: 0 } };
+  left: { dx: -1, dy: 0 }, right: { dx: 1, dy: 0 },
+  'up-left': { dx: -1, dy: -1 }, 'up-right': { dx: 1, dy: -1 },
+  'down-left': { dx: -1, dy: 1 }, 'down-right': { dx: 1, dy: 1 } };
 const KEY_DIR = { w: 'up', arrowup: 'up', s: 'down', arrowdown: 'down',
   a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right' };
 function dirOfMove(mv) {
-  if (mv.dx > 0) return 'right'; if (mv.dx < 0) return 'left';
-  if (mv.dy > 0) return 'down'; if (mv.dy < 0) return 'up';
-  return null;
+  const dx = Math.sign(mv.dx), dy = Math.sign(mv.dy);
+  if (!dx && !dy) return null;
+  if (dx && dy) return (dy < 0 ? 'up' : 'down') + '-' + (dx < 0 ? 'left' : 'right');
+  return dx ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
 }
 let lastMinimapAt = 0, minimapStatic = null, minimapStaticWorld = null;
 let hudSig = '', cachedSets = null, cachedSetsAt = 0;
 let attackHeld = false, lastAttackSent = 0, lastInputSent = 0, selectedNameTimer = null;
 let buildKind = null, buildVertical = false;
-let rotated = localStorage.getItem('cs_rotated') === '1';
-let hurtFlash = 0, bannerTimer = null;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+};
+let rotated = store.get('cs_rotated') === '1';
+let hurtFlash = 0, bannerTimer = null, victoryShown = false, deadInputCleared = false;
 
 const HOTBAR_SIZE = 5;
 const ITEM_LABELS = {
@@ -193,7 +212,7 @@ const BUILD_DEFS = [
 // ---------- 回転 ----------
 function applyRotate() {
   wrap.classList.toggle('rotated', rotated);
-  localStorage.setItem('cs_rotated', rotated ? '1' : '0');
+  store.set('cs_rotated', rotated ? '1' : '0');
   $('rotateBtnLobby').textContent = rotated ? '⟳ 縦に戻す' : '⟳ 横画面にする';
   $('rotateBtnGame').title = rotated ? '縦に戻す' : '横画面にする';
   $('rotateHint').classList.toggle('hidden', !rotated);
@@ -203,6 +222,11 @@ $('rotateBtnLobby').onclick = () => { rotated = !rotated; applyRotate(); };
 $('rotateBtnGame').onclick = () => { rotated = !rotated; applyRotate(); };
 
 function resize() {
+  if (rotated && window.innerWidth > window.innerHeight) {
+    rotated = false; // 物理的に横画面なら二重回転しない
+    wrap.classList.remove('rotated');
+    store.set('cs_rotated', '0');
+  }
   const w = wrap.clientWidth, h = wrap.clientHeight;
   // 世界の内部解像度はCSSサイズの1.0倍（0.2倍から5倍に引き上げ）。
   // 文字レイヤーだけは実解像度（最大2倍）で描いてくっきりさせる。
@@ -214,26 +238,45 @@ function resize() {
   textCanvas.width = Math.max(2, Math.round(w * textDpr));
   textCanvas.height = Math.max(2, Math.round(h * textDpr));
   // ミニマップも裏側を2倍にして文字をくっきり（表示サイズは同じ）
-  if (minimap.width !== 336) {
-    minimap.width = 336; minimap.height = 224;
-    minimap.style.width = '120px'; minimap.style.height = '80px';
+  if (minimap.width !== 328) {
+    minimap.width = 328; minimap.height = 240;
+    minimap.style.width = '120px'; minimap.style.height = '88px';
     minimapStatic = null; minimapStaticWorld = null;
   }
 }
 window.addEventListener('resize', resize);
 
 // ---------- 接続 ----------
+let reconnectTimer = null, reconnectDelay = 1200;
 function connect(onOpen) {
+  if (ws && (ws.readyState === 0 || ws.readyState === 1)) return; // 二重接続防止
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}`);
-  ws.onopen = onOpen;
-  ws.onmessage = (ev) => {
+  const sock = new WebSocket(`${proto}//${location.host}`);
+  ws = sock;
+  sock.onopen = () => { reconnectDelay = 1200; if (onOpen) onOpen(); };
+  sock.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.t === 'error') { $('lobbyError').textContent = msg.text; return; }
+    if (msg.t === 'error') {
+      if (world) {
+        // 再接続先の部屋が消えていたらロビーへ戻す（操作不能で固まらない）
+        toast(msg.text);
+        world = null; state = null; roomCode = ''; pred = null;
+        $('game').classList.add('hidden');
+        $('lobby').classList.remove('hidden');
+        $('lobbyError').textContent = msg.text;
+      } else $('lobbyError').textContent = msg.text;
+      return;
+    }
     if (msg.t === 'world') {
       const firstWorld = !world;
       world = msg.world; myId = msg.you; roomCode = msg.code;
       snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null;
+      clearTimeout(reconnectTimer); reconnectDelay = 1200;
+      state = null; hudSig = ''; bagSignature = ''; merchantSig = '';
+      buildKind = null; fxList = []; floaters = []; victoryShown = false;
+      cancelInputs(); openPanel(null);
+      $('gameOver').classList.add('hidden');
+      store.set('cs_room_code', roomCode);
       $('lobby').classList.add('hidden');
       $('game').classList.remove('hidden');
       $('roomInfo').textContent = `部屋コード: ${roomCode}`;
@@ -248,8 +291,19 @@ function connect(onOpen) {
       updateHud();
     }
   };
-  ws.onclose = () => {
-    if (world) toast('接続が切れたよ。ページを再読み込みしてね');
+  sock.onerror = () => {};
+  sock.onclose = () => {
+    if (ws === sock) ws = null;
+    cancelInputs(); // 切断時に入力状態を固めない
+    if (world && roomCode) {
+      // 自動再接続: 同じ部屋・同じプレイヤーとして復帰する（広場で操作不能にならない）
+      toast('接続が切れたよ。再接続中…');
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        connect(() => send({ t: 'join', code: roomCode, name: myName(), clientId: myClientId() }));
+      }, reconnectDelay);
+      reconnectDelay = Math.min(6000, reconnectDelay * 1.6);
+    }
   };
 }
 let lastSentMsg = null;
@@ -291,25 +345,9 @@ function bufferPosInner(key, cur, now) {
     const dist = Math.hypot(after.ent.x - before.ent.x, after.ent.y - before.ent.y);
     if (dist > 260) return { x: after.ent.x, y: after.ent.y, aim: after.ent.aim, snap: true };
     const a = Math.min(1, Math.max(0, (target - before.time) / Math.max(1, after.time - before.time)));
-    // プレイヤーも敵も4方向直線移動。補間もL字にして斜めに切らない
-    // （先に進む軸は、前のスナップショットの向きで決める）
-    const dxT = after.ent.x - before.ent.x, dyT = after.ent.y - before.ent.y;
-    const horizontalFirst = before.ent.dir
-      ? (before.ent.dir === 'left' || before.ent.dir === 'right')
-      : Math.abs(dxT) >= Math.abs(dyT);
-    const total = Math.abs(dxT) + Math.abs(dyT);
-    const traveled = a * total;
-    let ix = before.ent.x, iy = before.ent.y;
-    if (horizontalFirst) {
-      const first = Math.min(Math.abs(dxT), traveled);
-      ix += Math.sign(dxT) * first;
-      iy += Math.sign(dyT) * Math.max(0, traveled - Math.abs(dxT));
-    } else {
-      const first = Math.min(Math.abs(dyT), traveled);
-      iy += Math.sign(dyT) * first;
-      ix += Math.sign(dxT) * Math.max(0, traveled - Math.abs(dyT));
-    }
-    return { x: ix, y: iy,
+    // 8方向直線移動なので、補間もまっすぐ（斜め移動は斜めに表示）
+    return { x: before.ent.x + (after.ent.x - before.ent.x) * a,
+      y: before.ent.y + (after.ent.y - before.ent.y) * a,
       aim: angleLerp(before.ent.aim || 0, after.ent.aim || 0, a) };
   }
   // 最新スナップショットより先は、直前の速度で少しだけ外挿して止める（受信の揺れ対策）
@@ -318,9 +356,7 @@ function bufferPosInner(key, cur, now) {
     const vy = (before.ent.y - beforePrev.ent.y) / ((before.time - beforePrev.time) / 1000);
     if (Math.hypot(vx, vy) < 420) {
       const extra = Math.min(0.1, Math.max(0, (target - before.time) / 1000));
-      // 外挿も4方向のみ（大きい軸だけ）
-      if (Math.abs(vx) >= Math.abs(vy)) return { x: before.ent.x + vx * extra, y: before.ent.y, aim: before.ent.aim };
-      return { x: before.ent.x, y: before.ent.y + vy * extra, aim: before.ent.aim };
+      return { x: before.ent.x + vx * extra, y: before.ent.y + vy * extra, aim: before.ent.aim };
     }
   }
   return { x: before.ent.x, y: before.ent.y, aim: before.ent.aim };
@@ -452,6 +488,19 @@ function overlapPushesClient(ent, r, cx, cy, hw, hh, isCircle) {
     { axis: 'y', to: cy + yExtent, amount: (cy + yExtent) - ent.y },
   ].filter((p) => p.amount > 0.001);
 }
+function clampToTownsClient(ent) {
+  if (!world || !world.towns) return;
+  const r = PLAYER_RADIUS;
+  if (world.towns.some((t) => ent.x >= t.ox && ent.x < t.ox + t.w && ent.y >= t.oy && ent.y < t.oy + t.h)) return;
+  let best = null, bestD = Infinity;
+  for (const t of world.towns) {
+    const cx = Math.max(t.ox + r, Math.min(ent.x, t.ox + t.w - r));
+    const cy = Math.max(t.oy + r, Math.min(ent.y, t.oy + t.h - r));
+    const d = Math.hypot(ent.x - cx, ent.y - cy);
+    if (d < bestD) { bestD = d; best = { x: cx, y: cy }; }
+  }
+  if (best) { ent.x = best.x; ent.y = best.y; }
+}
 function collideClient(ent, axis = null, dir = 0, solids = null) {
   const r = PLAYER_RADIUS;
   const list = solids || clientSolids(ent);
@@ -476,6 +525,7 @@ function collideClient(ent, axis = null, dir = 0, solids = null) {
       else ent.y = Math.max(r, Math.min(world.h - r, ent.y));
       if (!moved) break;
     }
+    clampToTownsClient(ent);
     return;
   }
   ent.x = Math.max(r, Math.min(world.w - r, ent.x));
@@ -497,10 +547,10 @@ function collideClient(ent, axis = null, dir = 0, solids = null) {
     if (best.axis === 'x') ent.x = Math.max(r, Math.min(world.w - r, best.to));
     else ent.y = Math.max(r, Math.min(world.h - r, best.to));
   }
+  clampToTownsClient(ent);
 }
-// 4方向直線移動（サーバーの moveEntity と同じ）。斜めの移動量は大きい軸だけ採用する
+// 8方向直線移動（サーバーの moveEntity と同じ）。軸分離の衝突解決で壁沿いに滑る
 function moveClient(ent, mx, my) {
-  if (Math.abs(mx) >= Math.abs(my)) my = 0; else mx = 0;
   const solids = clientSolids(ent);
   const startX = ent.x, startY = ent.y;
   const steps = Math.max(1, Math.min(8, Math.ceil(Math.max(Math.abs(mx), Math.abs(my)) / 6)));
@@ -524,10 +574,11 @@ function updatePrediction(p, dt) {
   }
   const mv = currentMove();
   const sp = 143 * (keys['shift'] ? 1.45 : 1); // サーバーのPLAYER_SPEEDと同じ
-  const inputSpeed = Math.hypot(mv.dx, mv.dy) * sp;
+  const mvLen = Math.hypot(mv.dx, mv.dy) || 1;
+  const inputSpeed = Math.hypot(mv.dx, mv.dy) ? sp : 0; // 斜めでも等速
   // 青鬼風: 加減速なしの等速直線移動。押した瞬間に動き出し、離した瞬間にピタッと止まる
-  pred.vx = mv.dx * sp;
-  pred.vy = mv.dy * sp;
+  pred.vx = mv.dx / mvLen * sp;
+  pred.vy = mv.dy / mvLen * sp;
   const moved = moveClient(pred, pred.vx * dt, pred.vy * dt);
   if (moved.blockedX) pred.vx = 0; // 壁向きの速度を残さない（張り付いて動けなくなるのを防ぐ）
   if (moved.blockedY) pred.vy = 0;
@@ -547,36 +598,31 @@ function updatePrediction(p, dt) {
     const back = -(ex * (pred.lastDirX || 0) + ey * (pred.lastDirY || 0)); // サーバーが後ろにいる量
     if (back <= 2 || pred.stopWait > 0.7) {
       const pull = 1 - Math.exp(-dt * (pred.stopWait > 0.7 ? 2.5 : 5));
-      // 補正も1軸だけ（斜めに寄せない）。大きいずれの軸から直す
-      if (Math.abs(ex) >= Math.abs(ey)) moveClient(pred, ex * pull, 0);
-      else moveClient(pred, 0, ey * pull);
+      moveClient(pred, ex * pull, ey * pull); // 両軸まとめて寄せる（斜めずれも解消）
     }
     // back > 2 の間はその場で静止してサーバーの到着を待つ（戻らない）
-  } else if (err > 56) {
-    const pull = (err - 56) * (1 - Math.exp(-dt * 6));
-    // 移動中は進行軸方向の補正だけ（直交軸は方向転換後・停止時に直す）
-    if (mv.dx !== 0) moveClient(pred, Math.sign(ex) * Math.min(Math.abs(ex), pull), 0);
-    else if (mv.dy !== 0) moveClient(pred, 0, Math.sign(ey) * Math.min(Math.abs(ey), pull));
-    else if (Math.abs(ex) >= Math.abs(ey)) moveClient(pred, Math.sign(ex) * Math.min(Math.abs(ex), pull), 0);
-    else moveClient(pred, 0, Math.sign(ey) * Math.min(Math.abs(ey), pull));
+  } else if (err > 20) {
+    // 移動中もずれが残らないよう、許容分を超えた分を両軸で滑らかに寄せる
+    const pull = (err - 20) * (1 - Math.exp(-dt * 6)) / err;
+    moveClient(pred, ex * pull, ey * pull);
   }
   return pred;
 }
 
 function myClientId() {
-  let id = localStorage.getItem('cs_client_id');
+  let id = store.get('cs_client_id');
   if (!id) {
     id = 'c' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-    localStorage.setItem('cs_client_id', id);
+    store.set('cs_client_id', id);
   }
   return id;
 }
 function myName() {
   const n = $('nameInput').value.trim() || 'プレイヤー';
-  localStorage.setItem('cs_name', n);
+  store.set('cs_name', n);
   return n;
 }
-$('nameInput').value = localStorage.getItem('cs_name') || '';
+$('nameInput').value = store.get('cs_name') || '';
 $('createBtn').onclick = () => { $('lobbyError').textContent = '接続中…'; connect(() => send({ t: 'create', name: myName(), clientId: myClientId() })); };
 $('soloBtn').onclick = () => { $('lobbyError').textContent = '接続中…'; connect(() => send({ t: 'create', name: myName(), clientId: myClientId() })); };
 $('joinBtn').onclick = () => {
@@ -586,6 +632,8 @@ $('joinBtn').onclick = () => {
   connect(() => send({ t: 'join', code, name: myName(), clientId: myClientId() }));
 };
 $('restartBtn').onclick = () => send({ t: 'restart' });
+$('codeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('joinBtn').click(); });
+$('nameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('createBtn').click(); });
 
 function handleEvents(msg) {
   for (const text of msg.events || []) {
@@ -593,7 +641,7 @@ function handleEvents(msg) {
     div.textContent = text;
     const log = $('eventLog');
     log.appendChild(div);
-    while (log.children.length > 2) log.removeChild(log.firstChild);
+    while (log.children.length > 4) log.removeChild(log.firstChild);
     setTimeout(() => { if (div.parentNode) div.remove(); }, 6000);
     if (text.includes('⚠') || text.includes('🏆')) showBanner(text);
   }
@@ -602,15 +650,22 @@ function handleEvents(msg) {
     if (fx.type === 'msg' && fx.to === myId) toast(fx.text);
     else if (fx.type === 'openMerchant' && fx.to === myId) openPanel('merchantPanel');
     else if (fx.type === 'hurt' && fx.to === myId) hurtFlash = 1;
-    else if (fx.type === 'hit') floaters.push({ x: fx.x, y: fx.y, text: fx.dmg, born: performance.now() });
+    else if (fx.type === 'hit') {
+      floaters.push({ x: fx.x, y: fx.y, text: fx.dmg, born: performance.now() });
+      if (floaters.length > 60) floaters.splice(0, floaters.length - 60);
+    }
     else {
       if (fx.type === 'swing' && fx.pid === myId && pred) { fx.x = pred.x; fx.y = pred.y; }
       fxList.push(fx);
+      if (fxList.length > 80) fxList.splice(0, fxList.length - 80);
     }
   }
 }
-let toastTimer = null;
+let toastTimer = null, lastToastText = '', lastToastAt = 0;
 function toast(text) {
+  const now = performance.now();
+  if (text === lastToastText && now - lastToastAt < 900) return;
+  lastToastText = text; lastToastAt = now;
   const el = $('toast');
   el.textContent = text; el.style.opacity = '1';
   clearTimeout(toastTimer);
@@ -651,6 +706,13 @@ function updateHud() {
     if (!$('bagPanel').classList.contains('hidden')) renderBag(p);
     if (!$('merchantPanel').classList.contains('hidden')) renderMerchant(p);
   }
+  if (state.victory && !victoryShown) {
+    victoryShown = true;
+    showBanner('🏆 7日目の夜を生き延びた！');
+    toast('勝利！ このまま続けられるよ（ゾンビは少し強くなる）');
+  }
+  if (p && p.dead && !deadInputCleared) { deadInputCleared = true; cancelInputs(); }
+  if (p && !p.dead) deadInputCleared = false;
   const over = $('gameOver');
   if (state.over) {
     over.classList.remove('hidden');
@@ -703,7 +765,7 @@ function renderHotbar(p) {
   }
 }
 function useSlot(i) {
-  const p = me(); if (!p) return;
+  const p = me(); if (!p || panelOpen()) return;
   const key = hotbarOf(p)[i];
   if (!key) { send({ t: 'selectSlot', slot: i }); return; }
   if (HOTBAR_WEAPONS.includes(key)) {
@@ -771,7 +833,9 @@ function bestGear(p, key) {
   return gearList(p, key).reduce((best, inst) => (!best || inst.dur > best.dur ? inst : best), null);
 }
 function durBarHtml(p, key) {
-  const inst = (p.weapon === key && gearList(p, key).find((i) => i.id === p.weaponId)) || bestGear(p, key);
+  const eqArmor = p.equippedArmor && Object.values(p.equippedArmor).find((e) => e && e.key === key);
+  const inst = (eqArmor && gearList(p, key).find((i) => i.id === eqArmor.id)) ||
+    (p.weapon === key && gearList(p, key).find((i) => i.id === p.weaponId)) || bestGear(p, key);
   if (!inst) return '';
   const pct = Math.max(0, Math.min(100, inst.dur / inst.maxDur * 100));
   const col = pct > 50 ? '#66bb6a' : pct > 25 ? '#e6c34a' : '#e53935';
@@ -1169,6 +1233,7 @@ function renderBag(p) {
 
   // スロットグリッド（7列、余りは空きスロット。防具は所持しているものだけ表示）
   const items = bagItems(p);
+  if (!items.some((i) => i.key === bagSelected)) bagSelected = items[0].key;
   const cells = items.map((item) => {
     const { owned, count } = bagItemState(p, item);
     const armorEquipped = item.armor && p.equippedArmor &&
@@ -1316,7 +1381,12 @@ function renderBag(p) {
   });
 }
 $('buildRotateBtn').onclick = () => { buildVertical = !buildVertical; toast(buildVertical ? '縦向き' : '横向き'); const p2 = me(); if (p2) renderBag(p2); };
+let merchantSig = '';
 function renderMerchant(p) {
+  // 食料が変わったときだけ描き直す（毎スナップショット再描画でタップが消えるのを防ぐ）
+  const sig = String(p.inv.food);
+  if (sig === merchantSig && $('tradeList').children.length) return;
+  merchantSig = sig;
   $('merchantFood').textContent = `あなたの食料: ${p.inv.food}個`;
   const trades = [
     { what: 'axe', name: '🪓 斧（攻18）', cost: 7 },
@@ -1347,6 +1417,7 @@ canvas.addEventListener('pointermove', (e) => {
   mouse.x = pos.x; mouse.y = pos.y; mouse.seen = true; mouse.type = 'mouse';
 });
 canvas.addEventListener('pointerdown', (e) => {
+  if (panelOpen()) return;
   const pos = screenToLocal(e.clientX, e.clientY);
   if (e.pointerType === 'mouse') {
     mouse.x = pos.x; mouse.y = pos.y; mouse.seen = true; mouse.type = 'mouse';
@@ -1357,9 +1428,9 @@ canvas.addEventListener('pointerdown', (e) => {
   // スマホの移動は左下の十字キー（画面タップでは攻撃も移動もしない）
 });
 window.addEventListener('pointermove', (e) => {
-  if (dpad.id === null || e.pointerId !== dpad.id) return;
+  if (e.pointerId !== dpad.id && e.pointerId !== dpad.altId) return;
   const pos = screenToLocal(e.clientX, e.clientY);
-  dpadMoveAt(pos.x, pos.y);
+  dpadMoveAt(pos.x, pos.y, e.pointerId);
 });
 window.addEventListener('pointerup', (e) => { mouse.down = false; dpadEnd(e.pointerId); });
 window.addEventListener('pointercancel', (e) => { mouse.down = false; dpadEnd(e.pointerId); });
@@ -1367,6 +1438,15 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
+  if (e.key === 'Escape') {
+    if (panelOpen()) openPanel(null);
+    else if (buildKind) { buildKind = null; toast('建築モード解除'); }
+    return;
+  }
+  if (panelOpen() && e.key !== 'Tab' && e.key.toLowerCase() !== 'b') return; // パネル中は移動・攻撃しない
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // ブラウザショートカットと競合させない
+  if (e.repeat && !KEY_DIR[e.key.toLowerCase()] && e.key !== ' ') return; // 長押し暴発防止
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
   keys[e.key.toLowerCase()] = true;
   const kd = KEY_DIR[e.key.toLowerCase()];
   if (kd && !e.repeat) { // 最後に押した方向を優先（斜め移動にしない）
@@ -1407,12 +1487,12 @@ window.addEventListener('keyup', (e) => {
   if (e.key === ' ') attackHeld = false;
 });
 
-// スマホ用十字キー: 左下の十字を押した方向にだけ直線移動（斜めなし）
+// スマホ用十字キー: 左下の8方向キー（縦横＋斜め）。指ずらしで方向変更、離して停止
 function dpadDirFromOffset(dx, dy) {
-  // 中心からのずれを4方向のどれかに丸める（中心付近はnull）
   if (Math.hypot(dx, dy) < 14) return null;
-  if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? 'right' : 'left';
-  return dy > 0 ? 'down' : 'up';
+  const sector = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+  return ['right', 'down-right', 'down', 'down-left', 'left', 'up-left', 'up', 'up-right']
+    [(sector + 8) % 8];
 }
 function panelOpen() {
   return !$('bagPanel').classList.contains('hidden')
@@ -1429,22 +1509,38 @@ function dpadCenter() {
   if (!el) return null;
   return { x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop + el.offsetHeight / 2 };
 }
-function dpadMoveAt(x, y) {
+function dpadMoveAt(x, y, id) {
   const c = dpadCenter();
   if (!c) return;
-  const dir = dpadDirFromOffset(x - c.x, y - c.y);
-  if (dir) dpadSetDir(dir); // 中心付近では直前の方向を維持（指ずらしで切り替わる）
+  const dx = x - c.x, dy = y - c.y;
+  if (Math.hypot(dx, dy) > 150) return; // 大きく外れたら方向を維持
+  const dir = dpadDirFromOffset(dx, dy);
+  if (id != null && id === dpad.altId) { dpad.altDir = dir; return; }
+  dpadSetDir(dir); // 中心に戻すと止まる
 }
 function dpadStartAt(x, y, id) {
-  if (dpad.id !== null || panelOpen() || !world) return false;
-  dpad.id = id;
+  if (panelOpen() || !world) return false;
+  mouse.seen = false; // タッチ操作に戻ったら自動照準を復活させる
   const c = dpadCenter();
   const dir = c ? dpadDirFromOffset(x - c.x, y - c.y) : null;
+  if (dpad.id !== null && dpad.id !== id) {
+    if (dpad.altId === null) { dpad.altId = id; dpad.altDir = dir; }
+    return true;
+  }
+  dpad.id = id;
   if (dir) dpadSetDir(dir);
   return true;
 }
 function dpadEnd(id) {
+  if (id != null && id === dpad.altId) { dpad.altId = null; dpad.altDir = null; return; }
   if (dpad.id === null || (id != null && id !== dpad.id)) return;
+  if (dpad.altId !== null) {
+    // 残っている2本目の指で移動を継続する
+    dpad.id = dpad.altId; dpad.altId = null;
+    dpadSetDir(dpad.altDir); dpad.altDir = null;
+    sendInput();
+    return;
+  }
   dpad.id = null;
   dpadSetDir(null);
   sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める
@@ -1452,8 +1548,13 @@ function dpadEnd(id) {
 function cancelInputs() {
   dpadEnd(dpad.id);
   attackHeld = false; mouse.down = false;
-  const atk = $('btnAttack'); if (atk) atk.classList.remove('held');
+  keys = {}; keyDirStack = [];
+  document.querySelectorAll('.held').forEach((el) => el.classList.remove('held'));
+  sendInput();
 }
+// フォーカス喪失・画面切替で入力が押しっぱなし扱いのまま固まらないようにする
+window.addEventListener('blur', cancelInputs);
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelInputs(); });
 function initControlsUI() {
   if (!document.getElementById('controlsStyle')) {
     const style = document.createElement('style');
@@ -1471,10 +1572,12 @@ function initControlsUI() {
   center.className = 'dpadCenter';
   pad.appendChild(center);
   for (const [dir, ch, label] of [['up', '▲', '上'], ['down', '▼', '下'],
-      ['left', '◀', '左'], ['right', '▶', '右']]) {
+      ['left', '◀', '左'], ['right', '▶', '右'],
+      ['up-left', '◤', '左上'], ['up-right', '◥', '右上'],
+      ['down-left', '◣', '左下'], ['down-right', '◢', '右下']]) {
     const b = document.createElement('button');
-    b.className = 'dpadBtn';
-    b.id = 'dpad' + dir[0].toUpperCase() + dir.slice(1);
+    b.className = 'dpadBtn' + (dir.includes('-') ? ' diag' : '');
+    b.id = 'dpad' + dir.split('-').map((w) => w[0].toUpperCase() + w.slice(1)).join('-');
     b.dataset.dir = dir;
     b.textContent = ch;
     b.setAttribute('aria-label', label);
@@ -1482,6 +1585,7 @@ function initControlsUI() {
   }
   pad.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    try { pad.setPointerCapture(e.pointerId); } catch (_) {}
     const pos = screenToLocal(e.clientX, e.clientY);
     if (dpadStartAt(pos.x, pos.y, e.pointerId)) {
       // ボタンを直接押した場合はその方向を優先
@@ -1489,6 +1593,7 @@ function initControlsUI() {
       if (dir) dpadSetDir(dir);
     }
   });
+  pad.addEventListener('lostpointercapture', (e) => dpadEnd(e.pointerId));
   pad.addEventListener('contextmenu', (e) => e.preventDefault());
   game.appendChild(pad);
 }
@@ -1498,6 +1603,7 @@ function bindHold(id, onDown, onUp) {
   let pid = null;
   el.addEventListener('pointerdown', (e) => {
     e.preventDefault();
+    if (e.pointerType !== 'mouse') mouse.seen = false;
     if (pid !== null) return;
     pid = e.pointerId;
     try { el.setPointerCapture(e.pointerId); } catch (_) {}
@@ -1512,12 +1618,19 @@ function bindHold(id, onDown, onUp) {
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
+  el.addEventListener('lostpointercapture', end);
   el.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 bindHold('btnAttack', () => { attackHeld = true; doAttack(); }, () => { attackHeld = false; });
 bindHold('btnInteract', () => send({ t: 'interact' }));
 bindHold('btnBag', () => openPanel($('bagPanel').classList.contains('hidden') ? 'bagPanel' : null));
-bindHold('btnBuild', () => openPanel('bagPanel'));
+bindHold('btnBuild', () => {
+  if (buildKind) { buildKind = null; toast('建築モード解除'); }
+  else {
+    openPanel('bagPanel');
+    setTimeout(() => { const el = $('buildList'); if (el) el.scrollIntoView({ block: 'center' }); }, 60);
+  }
+});
 
 // 文脈ボタン: 近くに対象があるときだけ出す（商人・未調査の廃車）
 function contextAction(p) {
@@ -1530,7 +1643,7 @@ function contextAction(p) {
   for (const c of world.cars || []) {
     if (searched.has(c.id)) continue;
     const d = Math.max(0, Math.hypot(px - c.x, py - c.y) - Math.max(c.w, c.h) / 2);
-    if (d < 150) return { label: '🔍 調べる' };
+    if (d < 110) return { label: '🔍 調べる' };
   }
   return null;
 }
@@ -1568,25 +1681,27 @@ function initSimpleUI() {
     mmEl.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       mmEl.classList.toggle('expanded');
+      if (roomCode) toast(`部屋コード: ${roomCode}`);
     });
   }
   const help = document.querySelector && document.querySelector('.controlsHelp');
   if (help) help.innerHTML =
-    'スマホ: 左下の十字キーで上下左右に移動（斜めなし） ・ 右下の大きなボタンで攻撃（押しっぱなし可）<br>' +
+    'スマホ: 左下の8方向キーで移動（斜めも可・指ずらしで方向変更） ・ 右下の大きなボタンで攻撃（押しっぱなし可）<br>' +
     '近くに商人や車があるときだけ「話す／調べる」ボタンが出る ・ 下の手持ちと🎒で鞄<br>' +
     'PC: WASD/矢印 移動 ・ クリック/Space 攻撃 ・ E 調べる ・ 1〜5 切替 ・ F 使う ・ Tab/B 鞄 ・ C 建築 ・ R 縦横切替';
 }
 function currentMove() {
-  // 青鬼風の4方向移動: 十字キー優先、PCは最後に押した方向。斜めにはならない
-  let dir = dpad.dir;
-  if (!dir) {
-    for (let i = keyDirStack.length - 1; i >= 0; i--) {
-      const d = keyDirStack[i];
-      if (Object.keys(KEY_DIR).some((k) => KEY_DIR[k] === d && keys[k])) { dir = d; break; }
-    }
-  }
+  // 8方向移動: 十字キー優先、PCは同時押しで斜め（反対方向は打ち消し）
+  if (panelOpen()) return { dx: 0, dy: 0 };
+  const meNow = me();
+  if (meNow && (meNow.dead || (state && state.over))) return { dx: 0, dy: 0 };
+  if (dpad.dir) { myDir = dpad.dir; return { ...DIR_VEC[dpad.dir] }; }
+  const pressed = (dir) => Object.keys(KEY_DIR).some((k) => KEY_DIR[k] === dir && keys[k]);
+  const dx = (pressed('right') ? 1 : 0) - (pressed('left') ? 1 : 0);
+  const dy = (pressed('down') ? 1 : 0) - (pressed('up') ? 1 : 0);
+  const dir = dirOfMove({ dx, dy });
   if (dir) myDir = dir;
-  return dir ? { ...DIR_VEC[dir] } : { dx: 0, dy: 0 };
+  return { dx, dy };
 }
 const WEAPON_RANGE = { bare: 90, knife: 100, axe: 110, rifle: 720, rifle2: 720,
   rifle3: 720, rifle4: 720, shotgun: 380 };
@@ -1637,6 +1752,11 @@ function aimInfo(p) {
     return { angle: Math.atan2(mouse.y - cssH / 2, mouse.x - cssW / 2),
       mode: 'mouse', sx: mouse.x, sy: mouse.y, target: null };
   }
+  if (buildKind) {
+    // 建築中は敵ではなく向いている方向へ置く
+    const v = DIR_VEC[myDir] || { dx: 1, dy: 0 };
+    return { angle: Math.atan2(v.dy, v.dx), mode: 'dir', target: null };
+  }
   // スマホ: 武器の射程内で、壁に遮られていない一番近い敵へ自動照準
   if (state) {
     const range = (WEAPON_RANGE[p.weapon] || 120) + 30;
@@ -1650,7 +1770,7 @@ function aimInfo(p) {
         best = { ...e, x: ex, y: ey }; bestD = d;
       }
     }
-    const target = best || fallback;
+    const target = best; // 壁の向こうの敵は狙わない
     if (target) return { angle: Math.atan2(target.y - py, target.x - px),
       mode: 'enemy', target };
   }
@@ -1668,11 +1788,15 @@ function sendInput(info) {
     targetId: aim.target ? aim.target.id : null });
 }
 function doAttack() {
-  const p = me(); if (!p || p.dead) return;
+  const p = me(); if (!p || p.dead || panelOpen()) return;
   const info = aimInfo(p);
   sendInput(info); // 攻撃前に最新の向き・狙った敵をサーバーへ伝える
   if (buildKind) {
+    // 設置は1回だけ（押しっぱなしで素材を溶かさない）。続けたいときは鞄から選び直す
     send({ t: 'build', kind: buildKind, vertical: buildVertical });
+    buildKind = null;
+    lastAttackSent = performance.now();
+    const nameEl = $('selectedName'); if (nameEl) nameEl.classList.remove('show');
     return;
   }
   send({ t: 'attack', targetId: info.target ? info.target.id : null });
@@ -1726,7 +1850,11 @@ function blit(img, cx, bottomY, w, h, flip) {
 }
 function drawSprite(name, cx, bottomY, height, flip) {
   const img = spriteCanvas(name);
-  if (!img) return false;
+  if (!img) { // 読み込み前は簡易図形で表示（透明にならない）
+    rect(cx - height * 0.22, bottomY - height * 0.8, height * 0.44, height * 0.8, 'rgba(180,180,160,.75)');
+    circle(cx, bottomY - height * 0.88, height * 0.16, 'rgba(230,220,200,.85)');
+    return false;
+  }
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
   return blit(img, cx, bottomY, height * iw / ih, height, flip);
 }
@@ -1869,18 +1997,20 @@ function footRect(x, y, w, h, near, passable) {
 function drawPlayer(p, x, y, t) {
   const bob = Math.abs(Math.sin(p.walk)) * 3 * (p._blend != null ? p._blend : (p.moving ? 1 : 0));
   const aim = p.aim;
-  // 向きは上下左右の4方向（自プレイヤーは入力方向、他者はサーバーのdir）
+  // 向きは8方向（自プレイヤーは入力方向、他者はサーバーのdir）。斜めは横向き絵で表す
   const pdir = (p.id === myId ? myDir : p.dir)
     || (Math.sin(aim) < -0.55 ? 'up' : Math.sin(aim) > 0.55 ? 'down'
       : Math.cos(aim) < 0 ? 'left' : 'right');
   const back = pdir === 'up', front = pdir === 'down';
-  const flip = pdir === 'left';
+  const flip = pdir.includes('left');
   shadow(x, y + 24, 18);
   let name;
   if (back) name = (p.moving && Math.sin(p.walk) > 0) ? 'playerBack2' : 'playerBack';
   else if (front) name = p.weapon === 'axe' ? 'playerFrontAxe' : 'playerFront';
   else name = p.weapon === 'axe' ? 'playerSideAxe' : 'playerSide';
+  if (p.dead) ctx.globalAlpha = 0.45;
   drawSprite(name, x, y + 26 - bob, 92, flip && !back);
+  ctx.globalAlpha = 1;
   // 装備中の防具を重ね描き（帽子・服・靴の色が変わる）
   const eqA = p.equippedArmor || {};
   if (eqA.clothes) { ctx.globalAlpha = 0.88; rect(x - 17, y - 42 - bob, 34, 27, eqA.clothes.color);
@@ -1903,7 +2033,7 @@ function drawPlayer(p, x, y, t) {
   queueText(p.name, x, y - 78, { size: 15, color: p.color, bg: 'rgba(0,0,0,.55)' });
   if (p.id === myId) { ctx.fillStyle = '#ffe082'; ctx.beginPath();
     ctx.moveTo(x - 6, y - 102); ctx.lineTo(x + 6, y - 102); ctx.lineTo(x, y - 94); ctx.fill(); }
-  if (p.hp < 100) { rect(x - 20, y - 72, 40, 5, 'rgba(0,0,0,.6)'); rect(x - 20, y - 72, 40 * Math.max(0, p.hp) / 100, 5, '#66bb6a'); }
+  if (p.hp < 100) { rect(x - 20, y - 56, 40, 5, 'rgba(0,0,0,.6)'); rect(x - 20, y - 56, 40 * Math.max(0, p.hp) / 100, 5, '#66bb6a'); }
   if (p.hurt) circle(x, y - 16, 34, 'rgba(255,60,40,.25)');
   if (p.dead) queueText('倒れている…', x, y - 52, { size: 17, color: '#fff', bg: 'rgba(0,0,0,.5)' });
 }
@@ -1916,7 +2046,7 @@ function drawZombie(e, x, y) {
   const frame = Math.sin(e.walk) > 0 ? '2' : '';
   shadow(x, y + 24, 18 * scale);
   if (e.mult > 1) circle(x, y - 16, 38 * scale,
-    ['','rgba(255,160,40,.16)','rgba(255,80,40,.18)','rgba(200,40,220,.20)'][e.mult] || '');
+    ['','rgba(255,160,40,.16)','rgba(255,80,40,.18)','rgba(200,40,220,.20)','rgba(255,40,90,.22)'][e.mult] || 'rgba(255,160,40,.16)');
   drawSprite((front ? 'zombieFront' : 'zombieSide') + frame, x, y + 26 - bob, 88 * scale, flip);
   if (e.mult > 1) queueText('×' + e.mult, x, y - 66 * scale, { size: 15, color: '#ffd54f' });
   enemyHpBar(e, x, y - 34 - (scale - 1) * 60);
@@ -2071,9 +2201,15 @@ function drawMerchant(x, y, t) {
   drawSprite('chest', x + 122, y + 36, 52, false);
   queueText('商人', x, y - 112, { size: 15, color: '#ffe082', bg: 'rgba(0,0,0,.55)' });
 }
+const interiorCache = new Map();
 function buildingInteriorVisible(b) {
-  if (!state) return false;
-  return state.players.some((pl) => Math.abs(pl.x - b.x) < b.w / 2 + 30 && Math.abs(pl.y - b.y) < b.h / 2 + 30);
+  const p = me(); if (!p) return false;
+  const px = pred ? pred.x : p.x, py = pred ? pred.y : p.y;
+  const was = interiorCache.get(b.id) || false;
+  const margin = was ? 46 : 18; // ヒステリシスで点滅を防ぐ。自プレイヤー基準
+  const visible = Math.abs(px - b.x) < b.w / 2 + margin && Math.abs(py - b.y) < b.h / 2 + margin;
+  interiorCache.set(b.id, visible);
+  return visible;
 }
 // アイテムアイコンをゲーム内にも描く（鞄と同じドット絵）
 const ICON_IMG = {};
@@ -2372,7 +2508,7 @@ function drawResource(r, down) {
   }
   // 根元の土台＝判定の円（木は幹だけ、岩は全体）
   const solid = { tree: [18, 16], rock: [2, 26], berry: [10, 14], cactus: [14, 14] }[r.kind];
-  if (solid) footEllipse(r.x, r.y + solid[0], solid[1] + 4, (solid[1] + 4) * 0.55, nearMe(r.x, r.y, 190));
+  if (solid) footEllipse(r.x, r.y + solid[0], solid[1] + 15, (solid[1] + 15) * 0.62, nearMe(r.x, r.y, 190));
   else shadow(r.x, r.y + 20, 24);
   const region = biomeAt(r.x, r.y);
   if (r.kind === 'cactus') { blit(cactusSprite(), r.x, r.y + 26, 64, 96, false); return; }
@@ -2570,7 +2706,7 @@ function decorSprite(kind) {
 function drawDecor(d, now) {
   // 石柱・街灯・サボテンは根元だけ通れない。骨・毒だまり・雪・茂みは通れる（土台なし）
   const solid = { pillar: [14, 20], lamp: [16, 12], cactusDecor: [14, 12] }[d.kind];
-  if (solid) footEllipse(d.x, d.y + solid[0], solid[1] + 4, (solid[1] + 4) * 0.55, nearMe(d.x, d.y, 190));
+  if (solid) footEllipse(d.x, d.y + solid[0], solid[1] + 15, (solid[1] + 15) * 0.62, nearMe(d.x, d.y, 190));
   if (d.kind === 'cactusDecor') { blit(cactusSprite(), d.x, d.y + 22, 52, 78, false); return; }
   const img = decorSprite(d.kind);
   if (!img) return;
@@ -2603,7 +2739,7 @@ function baseSprite() {
   });
 }
 function drawBaseCore(base, now) {
-  footEllipse(base.x, base.y + 16, 54, 30, nearMe(base.x, base.y, 260));
+  footEllipse(base.x, base.y, 61, 61, nearMe(base.x, base.y, 260));
   shadow(base.x, base.y + 20, 56);
   blit(baseSprite(), base.x, base.y + 26, 140, 150, false);
   const pulse = 0.16 + Math.sin(now / 300) * 0.10;
@@ -2638,7 +2774,7 @@ function draw() {
   if (!world || !state) return;
   const p = me(); if (!p) return;
   const now = performance.now();
-  const dt = Math.min(0.05, Math.max(0.001, (now - (lastFrameAt || now)) / 1000));
+  const dt = Math.min(0.1, Math.max(0.001, (now - (lastFrameAt || now)) / 1000));
   lastFrameAt = now;
   const cssW = Number(canvas.dataset.cssW) || wrap.clientWidth;
   const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight;
@@ -2745,9 +2881,18 @@ function draw() {
     const horiz = !buildVertical;
     const bw = buildKind === 'campfire' || buildKind === 'turret' ? 52 : (horiz ? 96 : 34);
     const bh = buildKind === 'campfire' || buildKind === 'turret' ? 52 : (horiz ? 34 : 96);
-    ctx.fillStyle = 'rgba(230,195,74,.35)';
+    const def = BUILD_DEFS.find((d) => d.kind === buildKind);
+    const canAfford = def && Object.entries(def.cost).every(([k, v]) => p.inv[k] >= v);
+    const blocked = !canAfford ||
+      Math.hypot(bx - world.base.x, by - world.base.y) < 150 ||
+      Math.hypot(bx - world.plaza.x, by - world.plaza.y) < 150 ||
+      Math.hypot(bx - world.merchant.x, by - world.merchant.y) < 170 ||
+      (state.structures || []).some((st) =>
+        st.w / 2 + bw / 2 - Math.abs(st.x - bx) > 12 &&
+        st.h / 2 + bh / 2 - Math.abs(st.y - by) > 12);
+    ctx.fillStyle = blocked ? 'rgba(229,57,53,.35)' : 'rgba(102,187,106,.35)';
     ctx.fillRect(bx - bw / 2, by - bh / 2, bw, bh);
-    ctx.strokeStyle = '#e6c34a'; ctx.lineWidth = 2;
+    ctx.strokeStyle = blocked ? '#e53935' : '#66bb6a'; ctx.lineWidth = 2;
     ctx.strokeRect(bx - bw / 2, by - bh / 2, bw, bh);
   }
 
@@ -2803,15 +2948,21 @@ function draw() {
 
   // 夜の暗転
   let dark = 0;
-  if (state.phase === 'night') dark = Math.min(0.62, 0.62 * Math.min(1, (state.phaseLen - state.timeLeft) / 6 + 0.25));
+  const phaseElapsed = state.phaseLen - state.timeLeft;
+  if (state.phase === 'night') dark = 0.35 + 0.27 * Math.min(1, phaseElapsed / 20);
   else if (state.timeLeft < 8) dark = 0.35 * (1 - state.timeLeft / 8);
+  else if (phaseElapsed < 8) dark = 0.62 * (1 - phaseElapsed / 8);
   if (dark > 0.01) {
     ctx.fillStyle = `rgba(8,10,34,${dark})`;
     ctx.fillRect(0, 0, cssW, cssH);
     // 光源
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
     const lights = [{ x: myPos.x, y: myPos.y, r: 240, c: 'rgba(255,220,150,.20)' },
-      { x: base.x, y: base.y, r: 300, c: 'rgba(186,104,200,.18)' }];
+      { x: base.x, y: base.y, r: 300, c: 'rgba(186,104,200,.18)' },
+      { x: world.merchant.x, y: world.merchant.y, r: 200, c: 'rgba(255,220,150,.16)' }];
+    for (const pl of state.players) if (pl.id !== myId && !pl.dead) {
+      lights.push({ x: pl.x, y: pl.y, r: 190, c: 'rgba(255,220,150,.15)' });
+    }
     for (const s of state.structures) if (s.kind === 'campfire' && inView(s.x, s.y, 320)) lights.push({ x: s.x, y: s.y, r: 210, c: 'rgba(255,160,60,.22)' });
     for (const d of world.decor) if (d.kind === 'lamp' && inView(d.x, d.y, 320)) lights.push({ x: d.x, y: d.y, r: 150, c: 'rgba(105,240,90,.16)' });
     for (const L of lights) {
