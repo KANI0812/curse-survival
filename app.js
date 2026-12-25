@@ -3,6 +3,57 @@
 const $ = (id) => document.getElementById(id);
 const wrap = $('rotateWrap'), canvas = $('canvas'), ctx = canvas.getContext('2d');
 const minimap = $('minimap'), mm = minimap.getContext('2d');
+// 文字専用レイヤー: 世界は低解像度で軽く描き、文字だけ高解像度でくっきり描く
+const textCanvas = document.createElement('canvas');
+textCanvas.id = 'textCanvas';
+textCanvas.style.position = 'absolute'; textCanvas.style.inset = '0';
+textCanvas.style.width = '100%'; textCanvas.style.height = '100%';
+textCanvas.style.pointerEvents = 'none'; textCanvas.style.zIndex = '2';
+if (canvas.parentNode) canvas.parentNode.insertBefore(textCanvas, canvas.nextSibling);
+const tctx = textCanvas.getContext('2d');
+let textDpr = 1, textQueue = [], viewInfo = null;
+function queueText(text, x, y, opt = {}) {
+  textQueue.push({ text: String(text), x, y, size: opt.size || 14,
+    color: opt.color || '#fff', bg: opt.bg || null,
+    alpha: opt.alpha == null ? 1 : opt.alpha });
+}
+function flushText() {
+  if (!viewInfo) { textQueue.length = 0; return; }
+  const { camX, camY, zoom, cssW, cssH } = viewInfo;
+  tctx.setTransform(textDpr, 0, 0, textDpr, 0, 0);
+  tctx.clearRect(0, 0, cssW, cssH);
+  tctx.textAlign = 'center'; tctx.textBaseline = 'alphabetic';
+  tctx.lineJoin = 'round';
+  for (const q of textQueue) {
+    const sx = (q.x - camX) * zoom, sy = (q.y - camY) * zoom;
+    if (sx < -160 || sy < -60 || sx > cssW + 160 || sy > cssH + 60) continue;
+    const fs = Math.max(12, Math.round(q.size * zoom));
+    tctx.font = `bold ${fs}px sans-serif`;
+    tctx.globalAlpha = q.alpha;
+    if (q.bg) {
+      const tw = tctx.measureText(q.text).width;
+      tctx.fillStyle = q.bg;
+      tctx.fillRect(sx - tw / 2 - 7, sy - fs - 4, tw + 14, fs + 9);
+    }
+    tctx.lineWidth = Math.max(3, fs / 4);
+    tctx.strokeStyle = 'rgba(0,0,0,.8)';
+    tctx.strokeText(q.text, sx, sy);
+    tctx.fillStyle = q.color;
+    tctx.fillText(q.text, sx, sy);
+  }
+  tctx.globalAlpha = 1;
+  textQueue.length = 0;
+}
+// DOM文字もスマホで読める大きさに（style.cssは変えずapp.jsから上書き）
+(function () {
+  const st = document.createElement('style'); st.id = 'readableTextStyle';
+  st.textContent = `#dayInfo{font-size:16px} #roomInfo{font-size:14px}
+    .barLabel,.barNum{font-size:13px} #eventLog{font-size:14px}
+    #toast{font-size:16px} #selectedName{font-size:15px}
+    .slot .sname{font-size:11px} .slot .count{font-size:13px}
+    .touchBtn{font-size:16px} .touchBtn.big{font-size:19px} .touchBtn.small{font-size:15px}`;
+  if (document.head) document.head.appendChild(st);
+})();
 
 let ws = null, myId = null, roomCode = '', world = null, state = null;
 let stateTime = 0;
@@ -58,12 +109,21 @@ $('rotateBtnGame').onclick = () => { rotated = !rotated; applyRotate(); };
 
 function resize() {
   const w = wrap.clientWidth, h = wrap.clientHeight;
-  // 軽量化: 内部解像度をCSSサイズの半分にして拡大表示する。
-  // 描画ピクセル数が1/4になり、ドット絵らしく粗めの見た目になる。
-  const scale = 0.5;
+  // 軽量化: 世界の内部解像度をCSSサイズの0.4倍にして拡大表示する（粗めで軽い）。
+  // 文字レイヤーだけは実解像度（最大2倍）で描いてくっきりさせる。
+  const scale = 0.4;
   canvas.width = Math.max(2, Math.round(w * scale));
   canvas.height = Math.max(2, Math.round(h * scale));
   canvas.dataset.cssW = w; canvas.dataset.cssH = h; canvas.dataset.dpr = scale;
+  textDpr = Math.min(2, (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1);
+  textCanvas.width = Math.max(2, Math.round(w * textDpr));
+  textCanvas.height = Math.max(2, Math.round(h * textDpr));
+  // ミニマップも裏側を2倍にして文字をくっきり（表示サイズは同じ）
+  if (minimap.width !== 336) {
+    minimap.width = 336; minimap.height = 224;
+    minimap.style.width = '168px'; minimap.style.height = '112px';
+    minimapStatic = null; minimapStaticWorld = null;
+  }
 }
 window.addEventListener('resize', resize);
 
@@ -1081,12 +1141,10 @@ function biomeAt(x, y) {
 }
 function drawCactus(x, y, h) {
   rect(x - 7, y - h, 14, h, '#3e7a44');
-  rect(x - 22, y - h * 0.72, 10, h * 0.4, '#35703c'); rect(x - 22, y - h * 0.72, 16, 9, '#35703c');
-  rect(x + 12, y - h * 0.55, 10, h * 0.32, '#35703c'); rect(x + 6, y - h * 0.55, 16, 9, '#35703c');
-  circle(x, y - h - 2, 5, '#e53935'); circle(x - 17, y - h * 0.72 - 2, 4, '#e53935');
-  for (let i = 0; i < 5; i++) rect(x - 4 + (i % 2) * 7, y - h + 8 + i * (h / 6), 2, 5, '#d8e8c8');
+  rect(x - 20, y - h * 0.7, 9, h * 0.35, '#35703c'); rect(x - 20, y - h * 0.7, 14, 8, '#35703c');
+  rect(x + 11, y - h * 0.55, 9, h * 0.3, '#35703c'); rect(x + 5, y - h * 0.55, 14, 8, '#35703c');
+  circle(x, y - h - 2, 5, '#e53935');
 }
-
 // ---------- 描画ヘルパー ----------
 function hash(n) { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); }
 function rect(x, y, w, h, color) { ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
@@ -1124,45 +1182,33 @@ function drawPlayer(p, x, y, t) {
     if (p.weapon === 'shotgun') { rect(6, -4, 38, 9, '#5d4037'); rect(40, -3, 18, 6, '#263238'); rect(14, 4, 10, 8, '#37474f'); }
     ctx.restore();
   }
-  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(0,0,0,.55)';
-  const tw = ctx.measureText(p.name).width + 14;
-  ctx.fillRect(x - tw / 2, y - 92, tw, 18);
-  ctx.fillStyle = p.color; ctx.fillText(p.name, x, y - 78);
+  queueText(p.name, x, y - 78, { size: 15, color: p.color, bg: 'rgba(0,0,0,.55)' });
   if (p.id === myId) { ctx.fillStyle = '#ffe082'; ctx.beginPath();
     ctx.moveTo(x - 6, y - 102); ctx.lineTo(x + 6, y - 102); ctx.lineTo(x, y - 94); ctx.fill(); }
   if (p.hp < 100) { rect(x - 20, y - 72, 40, 5, 'rgba(0,0,0,.6)'); rect(x - 20, y - 72, 40 * Math.max(0, p.hp) / 100, 5, '#66bb6a'); }
   if (p.hurt) circle(x, y - 16, 34, 'rgba(255,60,40,.25)');
-  if (p.dead) { ctx.fillStyle = '#fff'; ctx.font = 'bold 16px sans-serif'; ctx.fillText('倒れている…', x, y - 52); }
+  if (p.dead) queueText('倒れている…', x, y - 52, { size: 17, color: '#fff', bg: 'rgba(0,0,0,.5)' });
 }
 function drawZombie(e, x, y) {
   const blend = e._blend != null ? e._blend : 1;
   const bob = Math.abs(Math.sin(e.walk)) * 2.5 * blend;
   const scale = 1 + ((e.mult || 1) - 1) * 0.14;
   const dir = Math.cos(e.aim) < 0 ? -1 : 1;
-  const swing = Math.sin(e.walk) * 6 * blend;
+  const swing = Math.sin(e.walk) * 5 * blend;
   shadow(x, y + 24, 18 * scale);
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir * scale, scale);
-  // 脚（歩行で前後）
-  rect(-11 + swing * 0.5, 2, 9, 22, '#3d4a3a'); rect(3 - swing * 0.5, 2, 9, 22, '#46543f');
-  rect(-13 + swing * 0.5, 22, 12, 5, '#2e2a24'); rect(2 - swing * 0.5, 22, 12, 5, '#2e2a24');
-  // 破れた服の胴体
-  rect(-15, -28, 30, 32, '#6b5a43'); rect(-15, -28, 30, 7, '#7a6850');
-  rect(-4, -20, 8, 12, '#7fae56'); // 破れ目から見える肌
-  rect(-15, -6, 30, 4, '#57493a');
-  // 前へ伸ばした腕
-  rect(8, -24 + swing * 0.3, 24, 8, '#6b5a43'); rect(28, -25 + swing * 0.3, 10, 9, '#7fae56');
-  rect(6, -12 - swing * 0.3, 22, 8, '#5d4f3c'); rect(24, -13 - swing * 0.3, 10, 9, '#74a04e');
-  // 頭（緑肌・傷・光る目）
-  rect(-13, -56, 26, 28, '#7fae56'); rect(-13, -56, 26, 6, '#3c4a34'); // 髪
-  rect(3, -44, 5, 5, '#e8f5a0'); rect(-9, -44, 5, 5, '#d8e88a'); // 目
-  rect(1, -34, 10, 4, '#3a2a22'); rect(3, -30, 3, 4, '#e8e2d4'); rect(8, -30, 3, 4, '#e8e2d4'); // 口と歯
-  rect(-11, -50, 7, 3, '#5d8a3c'); rect(-8, -47, 3, 5, '#8e3b3b'); // 傷
+  rect(-11 + swing * 0.5, 0, 9, 24, '#3d4a3a'); rect(3 - swing * 0.5, 0, 9, 24, '#46543f'); // 脚
+  rect(-15, -28, 30, 30, '#6b5a43'); // 胴体
+  rect(8, -22 + swing * 0.3, 26, 8, '#7fae56'); // 前へ伸ばした腕
+  rect(6, -11 - swing * 0.3, 24, 8, '#74a04e');
+  rect(-13, -56, 26, 28, '#7fae56'); // 頭（緑肌）
+  rect(-13, -56, 26, 6, '#3c4a34'); // 髪
+  rect(3, -44, 5, 5, '#e8f5a0'); rect(-9, -44, 5, 5, '#e8f5a0'); // 目
+  rect(0, -34, 11, 4, '#3a2a22'); // 口
   ctx.restore();
   if (e.mult > 1) {
     circle(x, y - 16, 36 * scale, ['','rgba(255,160,40,.16)','rgba(255,80,40,.18)','rgba(200,40,220,.20)'][e.mult] || '');
-    ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd54f'; ctx.fillText('×' + e.mult, x, y - 62 * scale);
+    queueText('×' + e.mult, x, y - 62 * scale, { size: 15, color: '#ffd54f' });
   }
   enemyHpBar(e, x, y - 34 - (scale - 1) * 60);
   if (e.hurt) circle(x, y - 16, 34, 'rgba(255,60,40,.3)');
@@ -1172,31 +1218,21 @@ function drawSkeleton(e, x, y) {
   const bob = Math.abs(Math.sin(e.walk)) * 2.5 * blend;
   const sScale = 1 + ((e.mult || 1) - 1) * 0.14;
   const dir = Math.cos(e.aim) < 0 ? -1 : 1;
-  const swing = Math.sin(e.walk) * 6 * blend;
+  const swing = Math.sin(e.walk) * 5 * blend;
   shadow(x, y + 24, 16 * sScale);
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir * sScale, sScale);
-  const bone = '#e8e2d4', shade = '#c9c0aa';
-  // 脚
-  rect(-9 + swing * 0.5, 0, 6, 24, bone); rect(4 - swing * 0.5, 0, 6, 24, shade);
-  rect(-11 + swing * 0.5, 23, 10, 4, bone); rect(3 - swing * 0.5, 23, 10, 4, shade);
-  // 骨盤と背骨・肋骨
-  rect(-11, -6, 22, 8, bone); rect(-3, -30, 6, 26, shade);
-  for (let i = 0; i < 4; i++) { rect(-14, -28 + i * 7, 28, 4, i % 2 ? shade : bone); }
-  // 腕と骨の武器
-  rect(8, -26 + swing * 0.3, 20, 6, bone); circle(30, -23 + swing * 0.3, 5, bone);
-  ctx.save(); ctx.translate(30, -23 + swing * 0.3); ctx.rotate(-0.7);
-  rect(-2, -26, 5, 28, bone); circle(-4, -28, 6, bone); circle(5, -28, 6, shade); ctx.restore();
-  rect(-24, -18 - swing * 0.3, 18, 6, shade); circle(-26, -15 - swing * 0.3, 5, shade);
-  // 頭蓋骨
-  rect(-12, -58, 24, 24, bone); rect(-8, -36, 16, 6, shade);
+  const bone = '#e8e2d4';
+  rect(-9 + swing * 0.5, 0, 6, 24, bone); rect(4 - swing * 0.5, 0, 6, 24, bone); // 脚
+  rect(-11, -6, 22, 8, bone); // 骨盤
+  for (let i = 0; i < 3; i++) rect(-14, -28 + i * 8, 28, 4, bone); // 肋骨
+  rect(8, -24 + swing * 0.3, 20, 6, bone); // 腕
+  ctx.save(); ctx.translate(30, -21 + swing * 0.3); ctx.rotate(-0.7); // 骨の武器
+  rect(-2, -24, 5, 26, bone); circle(-4, -26, 6, bone); circle(5, -26, 6, bone); ctx.restore();
+  rect(-12, -58, 24, 24, bone); // 頭蓋骨
   circle(4, -46, 5, '#222'); circle(-6, -46, 5, '#222');
   circle(4, -46, 2, '#9be15d'); circle(-6, -46, 2, '#9be15d');
-  rect(-1, -40, 3, 5, '#444');
-  for (let i = 0; i < 4; i++) rect(-6 + i * 4, -35, 2, 5, '#8a8272');
-  rect(-10, -56, 8, 3, shade); // ひび
   ctx.restore();
-  if (e.mult > 1) { ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd54f'; ctx.fillText('×' + e.mult, x, y - 62 * sScale); }
+  if (e.mult > 1) queueText('×' + e.mult, x, y - 62 * sScale, { size: 15, color: '#ffd54f' });
   enemyHpBar(e, x, y - 34 - (sScale - 1) * 60);
   if (e.hurt) circle(x, y - 16, 32, 'rgba(255,60,40,.3)');
 }
@@ -1212,87 +1248,45 @@ function drawBoss(e, x, y, t) {
     ctx.strokeStyle = `rgba(124,252,0,${0.5 + Math.sin(t / 90) * 0.4})`;
     ctx.lineWidth = 5;
     ctx.beginPath(); ctx.arc(x, y, 300, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = 'rgba(124,252,0,.07)';
-    ctx.beginPath(); ctx.arc(x, y, 300, 0, Math.PI * 2); ctx.fill();
   }
   const dir = Math.cos(e.aim) < 0 ? -1 : 1;
   ctx.save(); ctx.translate(x, y - bob); ctx.scale(dir, 1);
-  // ぼろぼろのマント
-  ctx.fillStyle = '#3a2e3e'; ctx.beginPath();
-  ctx.moveTo(-34, -78); ctx.lineTo(-58, 52); ctx.lineTo(-38, 40); ctx.lineTo(-26, 56);
-  ctx.lineTo(-14, 38); ctx.lineTo(-6, -70); ctx.closePath(); ctx.fill();
-  // 脚と鎧のスカート
-  rect(-24, 8, 16, 44, '#4a4a52'); rect(10, 8, 16, 44, '#3e3e46');
-  rect(-28, 48, 22, 8, '#2c2c32'); rect(8, 48, 22, 8, '#2c2c32');
-  for (let i = 0; i < 5; i++) rect(-30 + i * 13, -6, 11, 22, i % 2 ? '#5a5a62' : '#6a6a72');
-  // 胴体: 棘の肩鎧・肋骨・緑の核
-  rect(-30, -62, 60, 58, '#55555e');
-  rect(-30, -62, 60, 10, '#6a6a72');
-  for (let i = 0; i < 4; i++) rect(-24, -44 + i * 11, 48, 5, '#d8d2c2');
-  circle(0, -28, 13, '#69f05a'); circle(0, -28, 7, '#c6ffb0');
-  // 鎖
-  ctx.strokeStyle = '#9a9aa2'; ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.moveTo(-28, -58); ctx.lineTo(24, -12); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(28, -58); ctx.lineTo(-20, -16); ctx.stroke();
-  // 肩鎧と棘
-  circle(-38, -62, 20, '#6a6a72'); circle(38, -62, 20, '#6a6a72');
-  ctx.fillStyle = '#8a8a92';
-  for (const sx of [-48, -38, -28, 28, 38, 48]) {
-    ctx.beginPath(); ctx.moveTo(sx - 5, -76); ctx.lineTo(sx, -96); ctx.lineTo(sx + 5, -76); ctx.closePath(); ctx.fill();
-  }
-  // 腕と大鉈
-  rect(34, -56, 34, 14, '#55555e'); circle(70, -48, 10, '#d8d2c2');
-  ctx.save(); ctx.translate(70, -48); ctx.rotate(0.55);
+  ctx.fillStyle = '#3a2e3e'; ctx.beginPath(); // マント
+  ctx.moveTo(-30, -76); ctx.lineTo(-56, 52); ctx.lineTo(-8, 52); ctx.lineTo(-4, -70); ctx.closePath(); ctx.fill();
+  rect(-24, 6, 16, 46, '#4a4a52'); rect(10, 6, 16, 46, '#3e3e46'); // 脚
+  rect(-30, -62, 60, 68, '#55555e'); // 胴体（鎧）
+  for (let i = 0; i < 3; i++) rect(-24, -42 + i * 12, 48, 5, '#d8d2c2'); // 肋骨
+  circle(0, -26, 12, '#69f05a'); circle(0, -26, 6, '#c6ffb0'); // 緑の核
+  circle(-38, -60, 19, '#6a6a72'); circle(38, -60, 19, '#6a6a72'); // 肩鎧
+  rect(34, -54, 34, 14, '#55555e'); circle(70, -46, 10, '#d8d2c2'); // 腕
+  ctx.save(); ctx.translate(70, -46); ctx.rotate(0.55); // 大鉈
   rect(-4, -8, 9, 34, '#4a3423');
   ctx.fillStyle = '#a8a8b0'; ctx.beginPath();
   ctx.moveTo(0, -8); ctx.lineTo(16, -72); ctx.lineTo(34, -66); ctx.lineTo(18, 2); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#7a4a3a'; ctx.fillRect(12, -58, 8, 18); ctx.fillRect(16, -34, 6, 12);
   ctx.restore();
-  rect(-62, -50, 28, 13, '#4a4a52'); circle(-64, -42, 9, '#c9c2b0');
-  // 頭蓋骨・王冠・緑の目と霧
-  rect(-20, -108, 40, 40, '#e0dac8'); rect(-13, -70, 26, 10, '#c9c2b0');
+  rect(-20, -108, 40, 40, '#e0dac8'); // 頭蓋骨
   circle(9, -90, 7, '#1c2416'); circle(-10, -90, 7, '#1c2416');
   circle(9, -90, 3.5, '#69f05a'); circle(-10, -90, 3.5, '#69f05a');
-  rect(-2, -82, 5, 8, '#55504a');
-  for (let i = 0; i < 5; i++) rect(-10 + i * 5, -69, 3, 8, '#8a8272');
-  circle(2, -62, 9, 'rgba(105,240,90,.35)');
-  ctx.fillStyle = '#b08a3e';
-  ctx.fillRect(-22, -118, 44, 12);
+  ctx.fillStyle = '#b08a3e'; ctx.fillRect(-22, -118, 44, 12); // 王冠
   for (let i = 0; i < 5; i++) { ctx.beginPath();
     ctx.moveTo(-22 + i * 10, -118); ctx.lineTo(-17 + i * 10, -136); ctx.lineTo(-12 + i * 10, -118); ctx.closePath(); ctx.fill(); }
-  circle(0, -112, 4, '#69f05a');
   ctx.restore();
-  ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(0,0,0,.6)'; ctx.fillRect(x - 92, y - 176, 184, 24);
-  ctx.fillStyle = '#a5d6a7'; ctx.fillText('💀 アンデッドの王', x, y - 158);
+  queueText('💀 アンデッドの王', x, y - 156, { size: 18, color: '#a5d6a7', bg: 'rgba(0,0,0,.6)' });
   rect(x - 90, y - 148, 180, 10, 'rgba(0,0,0,.65)');
   rect(x - 90, y - 148, 180 * Math.max(0, e.hp / e.maxHp), 10, '#69f05a');
   if (e.hurt) circle(x, y - 40, 80, 'rgba(255,60,40,.22)');
 }
 function drawMerchant(x, y, t) {
-  // 屋台
-  rect(x - 52, y - 6, 104, 40, '#6d4c33');
-  rect(x - 58, y - 52, 116, 14, '#8e3b3b');
-  for (let i = 0; i < 6; i++) rect(x - 58 + i * 20, y - 52, 10, 14, i % 2 ? '#a34a4a' : '#7c3232');
+  rect(x - 52, y - 6, 104, 40, '#6d4c33'); // 屋台
+  rect(x - 58, y - 52, 116, 14, '#8e3b3b'); // 屋根
   rect(x - 54, y - 40, 6, 36, '#5d4037'); rect(x + 48, y - 40, 6, 36, '#5d4037');
-  circle(x - 34, y + 8, 9, '#e6c34a'); circle(x + 36, y + 8, 9, '#fb8c00'); // 商品
-  rect(x - 8, y + 2, 16, 12, '#8d6e63');
-  // 商人本体
+  circle(x - 34, y + 10, 9, '#e6c34a'); circle(x + 36, y + 10, 9, '#fb8c00'); // 商品
   const bob = Math.sin(t / 600) * 1.5;
-  ctx.save(); ctx.translate(x, y - 26 + bob);
-  rect(-13, -14, 26, 26, '#4a5d7a');
-  rect(-10, -34, 20, 20, '#eec39b');
-  rect(-8, -20, 16, 16, '#eceff1'); // 白髭
-  rect(-6, -27, 3, 3, '#222'); rect(3, -27, 3, 3, '#222');
-  rect(-12, -42, 24, 9, '#37474f'); rect(-15, -35, 30, 4, '#37474f'); // 帽子
-  rect(-7, -30, 5, 2, '#eceff1'); rect(2, -30, 5, 2, '#eceff1'); // 眉
-  rect(-4, -22, 9, 3, '#cfd8dc'); // 口ひげ
-  rect(-13, -14, 26, 5, '#8e3b3b'); // スカーフ
-  circle(-5, -2, 2, '#e6c34a'); circle(-5, 5, 2, '#e6c34a'); // ボタン
-  ctx.restore();
-  ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(x - 34, y - 86, 68, 18);
-  ctx.fillStyle = '#ffe082'; ctx.fillText('商人', x, y - 72);
+  rect(x - 13, y - 40 + bob, 26, 26, '#4a5d7a'); // 体
+  rect(x - 10, y - 60 + bob, 20, 20, '#eec39b'); // 顔
+  rect(x - 8, y - 46 + bob, 16, 12, '#eceff1'); // 白髭
+  rect(x - 12, y - 68 + bob, 24, 9, '#37474f'); // 帽子
+  queueText('商人', x, y - 74, { size: 15, color: '#ffe082', bg: 'rgba(0,0,0,.55)' });
 }
 function buildingInteriorVisible(b) {
   if (!state) return false;
@@ -1300,31 +1294,23 @@ function buildingInteriorVisible(b) {
 }
 function drawProp(pr) {
   const x = pr.x - pr.w / 2, y = pr.y - pr.h / 2;
-  rect(x + 3, y + 4, pr.w, pr.h, 'rgba(0,0,0,.25)');
   if (pr.kind === 'shelf') {
     rect(x, y, pr.w, pr.h, '#5d4037');
-    for (let i = 0; i < 3; i++) {
-      rect(x + 3, y + 4 + i * (pr.h / 3), pr.w - 6, 3, '#7a5a44');
-      for (let j = 0; j < 5; j++) rect(x + 5 + j * ((pr.w - 12) / 5), y + 6 + i * (pr.h / 3), 5, pr.h / 3 - 6,
-        ['#8e3b3b','#3b5a8e','#3b8e5a','#c9a227','#6a4a8e'][Math.floor(hash(pr.seed + i * 9 + j) * 5)]);
-    }
+    rect(x + 3, y + pr.h / 3, pr.w - 6, 3, '#8a6a48');
+    rect(x + 3, y + pr.h * 2 / 3, pr.w - 6, 3, '#8a6a48');
   } else if (pr.kind === 'table') {
     rect(x, y, pr.w, pr.h, '#7a5a3c'); rect(x + 4, y + 4, pr.w - 8, pr.h - 8, '#8a6a48');
-    rect(x + pr.w * 0.18, y + pr.h * 0.3, 18, 5, '#b0bec5'); rect(x + pr.w * 0.3, y + pr.h * 0.3, 5, 12, '#7a5a3c'); circle(x + pr.w * 0.72, y + pr.h * 0.5, 6, '#b0bec5'); rect(x + pr.w * 0.6, y + pr.h * 0.62, 16, 4, '#8a8a92');
   } else if (pr.kind === 'bed') {
-    rect(x, y, pr.w, pr.h, '#546e7a'); rect(x + 3, y + 3, pr.w - 6, pr.h - 6, '#78909c');
-    rect(x + 5, y + 5, 20, pr.h - 10, '#eceff1'); rect(x + 28, y + 4, pr.w - 32, pr.h - 8, '#6d4c5e');
+    rect(x, y, pr.w, pr.h, '#546e7a');
+    rect(x + 5, y + 5, 20, pr.h - 10, '#eceff1'); // 枕
+    rect(x + 28, y + 4, pr.w - 32, pr.h - 8, '#6d4c5e'); // 布団
   } else if (pr.kind === 'sofa') {
-    rect(x, y, pr.w, pr.h, '#5e4a3a'); rect(x + 5, y + 5, pr.w / 2 - 7, pr.h - 10, '#6e5844');
-    rect(x + pr.w / 2 + 2, y + 5, pr.w / 2 - 7, pr.h - 10, '#6e5844');
-  } else { // crate（チェスト風）
+    rect(x, y, pr.w, pr.h, '#5e4a3a');
+    rect(x + 5, y + 5, pr.w - 10, pr.h - 10, '#6e5844');
+  } else { // crate
     rect(x, y, pr.w, pr.h, '#8a6a44');
-    rect(x, y, pr.w, pr.h * 0.34, '#a07a4e');
     rect(x, y + pr.h * 0.34 - 2, pr.w, 4, '#5d4630');
-    rect(x + 4, y + 3, 5, pr.h - 6, '#6e5638'); rect(x + pr.w - 9, y + 3, 5, pr.h - 6, '#6e5638');
-    rect(pr.x - 5, pr.y - 4, 10, 12, '#c9a227'); circle(pr.x, pr.y + 2, 3, '#5d4630');
-    ctx.strokeStyle = '#5d4630'; ctx.lineWidth = 3;
-    ctx.strokeRect(x + 2, y + 2, pr.w - 4, pr.h - 4);
+    rect(pr.x - 5, pr.y - 4, 10, 12, '#c9a227');
   }
 }
 function drawBuilding(b, searched, lootTakenSet) {
@@ -1332,14 +1318,9 @@ function drawBuilding(b, searched, lootTakenSet) {
   const interior = buildingInteriorVisible(b);
   rect(x + 8, y + 10, b.w, b.h, 'rgba(0,0,0,.3)');
   if (interior) {
-    // 室内: 木の床・絨毯・家具・ルート（屋根は透過）
-    rect(x, y, b.w, b.h, '#a07a52');
-    for (let fy = y + 14; fy < y + b.h; fy += 22) rect(x + 4, fy, b.w - 8, 2, 'rgba(70,50,32,.45)');
-    for (let i = 0; i < 8; i++) rect(x + hash(b.seed + i) * (b.w - 30), y + hash(b.seed + i + 40) * (b.h - 20), 18, 4, 'rgba(40,30,20,.35)');
-    ctx.fillStyle = 'rgba(120,52,52,.75)';
+    rect(x, y, b.w, b.h, '#a07a52'); // 床
+    ctx.fillStyle = 'rgba(120,52,52,.75)'; // 絨毯
     ctx.beginPath(); ctx.ellipse(b.x, b.y, b.w * 0.27, b.h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = 'rgba(230,195,74,.6)'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.ellipse(b.x, b.y, b.w * 0.22, b.h * 0.19, 0, 0, Math.PI * 2); ctx.stroke();
     for (const pr of b.props || []) drawProp(pr);
     const lootIcon = { ammo: '🔸', food: '🍖', drink: '🥤', medkit: '🩹', rifle: '🔫', axe: '🪓' };
     const armorLootIcon = (kind) => {
@@ -1350,101 +1331,75 @@ function drawBuilding(b, searched, lootTakenSet) {
       if (lootTakenSet && lootTakenSet.has(l.id)) continue;
       const bobY = Math.sin(performance.now() / 300 + l.id) * 3;
       circle(l.x, l.y + 9, 15, 'rgba(255,224,130,.35)');
-      ctx.font = '24px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(lootIcon[l.kind] || armorLootIcon(l.kind) || '❓', l.x, l.y + 6 + bobY);
+      queueText(lootIcon[l.kind] || armorLootIcon(l.kind) || '❓', l.x, l.y + 8 + bobY, { size: 26 });
     }
-    // 壁（南中央に扉口）
-    ctx.fillStyle = '#4e3b2a';
+    ctx.fillStyle = '#4e3b2a'; // 壁（南中央に扉口）
     ctx.fillRect(x - 6, y - 8, b.w + 12, 16);
     ctx.fillRect(x - 8, y, 16, b.h);
     ctx.fillRect(x + b.w - 8, y, 16, b.h);
     ctx.fillRect(x - 6, y + b.h - 8, b.w / 2 - 28 + 6, 16);
     ctx.fillRect(b.x + 28, y + b.h - 8, b.w / 2 - 28 + 6, 16);
-    rect(b.x - 34, y + b.h + 6, 68, 10, '#7a756f'); // 玄関ステップ
+    rect(b.x - 34, y + b.h + 6, 68, 10, '#7a756f');
     return;
   }
-  // 外観: 地域ごとの見た目（北=雪の屋根 西=木造 南=砂岩 中央=廃墟）
   const bio = BIOMES[b.region || 'center'] || BIOMES.center;
   rect(x, y, b.w, b.h, bio.wall); // 壁
-  // レンガ模様とひび・蔦
-  for (let fy = y + 12; fy < y + b.h - 8; fy += 26) rect(x + 4, fy, b.w - 8, 2, 'rgba(40,32,26,.28)');
-  for (let i = 0; i < 6; i++) {
-    const cx = x + 14 + hash(b.seed + i + 200) * (b.w - 28);
-    rect(cx, y + 10 + hash(b.seed + i + 210) * 30, 3, 26 + hash(b.seed + i) * 30, 'rgba(30,24,20,.5)');
-  }
-  for (let i = 0; i < 5; i++) {
-    circle(x + 10 + hash(b.seed + i + 300) * (b.w - 20), y + b.h - 12 - hash(b.seed + i + 310) * 46,
-      6 + hash(b.seed + i) * 6, 'rgba(62,110,52,.65)');
-  }
   rect(x + 10, y + 10, b.w - 20, b.h - 20, bio.roof); // 屋根
-  for (let fy = y + 18; fy < y + b.h - 14; fy += 24) rect(x + 12, fy, b.w - 24, 3, 'rgba(52,42,34,.4)'); // 瓦
-  for (let i = 0; i < 4; i++) {
-    const hx = x + 16 + hash(b.seed + i) * (b.w - 40);
-    const hy = y + 16 + hash(b.seed + i + 50) * (b.h - 40);
-    rect(hx, hy, 14 + hash(b.seed + i + 9) * 26, 5, 'rgba(30,26,22,.55)');
-  }
-  rect(x + 10, y + 10, b.w - 20, 6, 'rgba(255,255,255,.08)');
-  if (b.region === 'north') { // 雪の積もった屋根と軒
-    for (let i = 0; i < 5; i++) circle(x + 24 + hash(b.seed + i + 500) * (b.w - 48),
-      y + 22 + hash(b.seed + i + 510) * (b.h - 60), 16 + hash(b.seed + i) * 14, 'rgba(255,255,255,.85)');
-    rect(x - 4, y + b.h - 4, b.w + 8, 10, 'rgba(240,248,255,.9)');
-  }
+  if (b.region === 'north') rect(x - 4, y + b.h - 4, b.w + 8, 10, 'rgba(240,248,255,.9)'); // 雪の軒
   if (b.region === 'south') { // 砂の吹きだまり
-    for (let i = 0; i < 5; i++) {
-      ctx.fillStyle = 'rgba(232,200,140,.8)';
-      ctx.beginPath(); ctx.ellipse(x + 30 + hash(b.seed + i + 600) * (b.w - 60), y + b.h + 8,
-        42, 11, 0, 0, Math.PI * 2); ctx.fill();
-    }
+    ctx.fillStyle = 'rgba(232,200,140,.8)';
+    ctx.beginPath(); ctx.ellipse(b.x - b.w / 4, y + b.h + 8, 48, 11, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(b.x + b.w / 4, y + b.h + 8, 48, 11, 0, 0, Math.PI * 2); ctx.fill();
   }
-  if (b.region === 'west') { // 木造の柱と蔦
-    for (let i = 0; i < 5; i++) rect(x + 14 + i * ((b.w - 28) / 4), y + 8, 7, b.h - 16, 'rgba(70,48,28,.55)');
-  }
-  // 窓（割れた窓・枠）
-  for (let i = 0; i < 4; i++) {
-    const wx = x + 24 + i * ((b.w - 60) / 3);
-    if (Math.abs(wx + 10 - b.x) < 42) continue; // 扉の上は空ける
+  if (b.region === 'west') for (let i = 0; i < 3; i++) rect(x + 16 + i * ((b.w - 32) / 2), y + 8, 7, b.h - 16, 'rgba(70,48,28,.55)');
+  for (let i = 0; i < 3; i++) { // 窓
+    const wx = x + 26 + i * ((b.w - 72) / 2);
+    if (Math.abs(wx + 10 - b.x) < 44) continue;
     rect(wx - 2, y + b.h - 36, 24, 20, bio.trim);
-    rect(wx, y + b.h - 34, 20, 16, hash(b.seed + i + 99) > 0.4 ? '#2c3844' : '#14181d');
-    rect(wx + 9, y + b.h - 34, 2, 16, bio.trim);
-    if (hash(b.seed + i + 120) > 0.55) { ctx.strokeStyle = 'rgba(200,220,235,.6)'; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(wx + 2, y + b.h - 20); ctx.lineTo(wx + 12, y + b.h - 30); ctx.lineTo(wx + 18, y + b.h - 22); ctx.stroke(); }
+    rect(wx, y + b.h - 34, 20, 16, '#22303c');
   }
-  // ドア（南中央・分かりやすく）
-  const dx = b.x - 17, dy = y + b.h - 46;
+  const dx = b.x - 17, dy = y + b.h - 46; // ドア（南中央）
   rect(dx - 5, dy - 6, 44, 52, '#3e2f22');
   rect(dx, dy, 34, 46, bio.door);
-  rect(dx + 4, dy + 4, 26, 16, '#8a5a34');
-  rect(dx + 4, dy + 25, 26, 16, '#6e4526');
-  circle(dx + 27, dy + 26, 3.5, '#e6c34a');
-  rect(b.x - 34, y + b.h + 2, 68, 10, '#7a756f'); // 玄関ステップ
-  // 瓦礫
-  for (let i = 0; i < 3; i++) {
-    circle(x + 12 + hash(b.seed + i + 400) * (b.w - 24), y + b.h + 10 + hash(b.seed + i + 410) * 14,
-      5 + hash(b.seed + i) * 6, '#6a655e');
-  }
+  circle(dx + 27, dy + 24, 3.5, '#e6c34a');
+  rect(b.x - 34, y + b.h + 2, 68, 10, '#7a756f');
 }
 
 function drawCar(c, searched) {
+  // 上から見た車: 車体・窓・屋根・タイヤ4つ・ヘッドライトで車と分かる形
   ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
-  rect(-44, -20, 96, 48, 'rgba(0,0,0,.3)');
-  rect(-48, -24, 96, 48, c.color);
-  rect(-48, -24, 96, 8, 'rgba(255,255,255,.12)');
-  rect(-22, -18, 42, 36, '#263238'); // 窓
-  rect(-18, -14, 16, 28, '#37474f');
-  rect(30, -18, 12, 10, '#cfd8dc'); rect(30, 8, 12, 10, '#b0bec5'); // ライト
-  for (const [wx, wy] of [[-32, -27], [30, -27], [-32, 20], [30, 20]]) circle(wx, wy, 10, '#1c1c1c');
-  // 錆・破損
-  for (let i = 0; i < 3; i++) rect(-44 + hash(c.seed + i) * 84, -20 + hash(c.seed + i + 7) * 36, 10, 5, 'rgba(120,70,40,.7)');
-  if (searched) rect(-6, -26, 12, 52, 'rgba(0,0,0,.35)');
+  rect(-46, -18, 96, 44, 'rgba(0,0,0,.3)'); // 影
+  // タイヤ4つ（車体からはみ出す）
+  for (const [wx, wy] of [[-34, -28], [30, -28], [-34, 20], [30, 20]]) {
+    rect(wx - 9, wy, 18, 9, '#161616');
+    rect(wx - 4, wy + 2, 8, 5, '#3a3a3a');
+  }
+  // 車体（前が+x方向）
+  ctx.fillStyle = c.color;
+  ctx.beginPath();
+  ctx.moveTo(-48, -20); ctx.lineTo(30, -22); ctx.lineTo(48, -14); ctx.lineTo(48, 14);
+  ctx.lineTo(30, 22); ctx.lineTo(-48, 20); ctx.closePath(); ctx.fill();
+  rect(-48, -20, 96, 5, 'rgba(255,255,255,.16)'); // 光沢
+  // フロントガラス・屋根・リアガラス
+  rect(14, -17, 12, 34, '#9fd4e8');
+  rect(-16, -18, 30, 36, c.color);
+  rect(-16, -18, 30, 36, 'rgba(0,0,0,.18)');
+  rect(-28, -16, 11, 32, '#7fb8cc');
+  rect(-46, -16, 14, 32, 'rgba(0,0,0,.12)'); // トランク
+  // ヘッドライト（前・黄色）とテールランプ（後・赤）
+  circle(46, -13, 5, '#ffe082'); circle(46, 13, 5, '#ffe082');
+  rect(-48, -16, 4, 8, '#e53935'); rect(-48, 8, 4, 8, '#e53935');
+  if (searched) { // 調べた後は色あせてドアが開いている
+    rect(-48, -22, 96, 44, 'rgba(90,90,90,.45)');
+    ctx.save(); ctx.translate(8, -20); ctx.rotate(-0.7); rect(-4, -22, 26, 5, c.color); ctx.restore();
+    ctx.save(); ctx.translate(8, 20); ctx.rotate(0.7); rect(-4, 17, 26, 5, c.color); ctx.restore();
+  }
   ctx.restore();
 }
 function drawStump(x, y, w) {
-  rect(x - w / 2, y - 18, w, 22, '#7a5a3c');
-  ctx.fillStyle = '#c9a878'; ctx.beginPath(); ctx.ellipse(x, y - 18, w / 2, 9, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = '#a07a4e'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.ellipse(x, y - 18, w / 3.2, 5.5, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(x, y - 18, w / 6, 3, 0, 0, Math.PI * 2); ctx.stroke();
-  rect(x - w / 2, y - 4, 6, 8, '#5d4630'); rect(x + w / 2 - 6, y - 4, 6, 8, '#5d4630');
+  rect(x - w / 2, y - 16, w, 20, '#7a5a3c');
+  ctx.fillStyle = '#c9a878';
+  ctx.beginPath(); ctx.ellipse(x, y - 16, w / 2, 8, 0, 0, Math.PI * 2); ctx.fill();
 }
 function drawResource(r, down) {
   if (down) {
@@ -1455,141 +1410,90 @@ function drawResource(r, down) {
   const region = biomeAt(r.x, r.y);
   if (r.kind === 'cactus') { drawCactus(r.x, r.y + 24, 84); return; }
   if (r.kind === 'tree') {
+    rect(r.x - 6, r.y - 4, 12, 30, '#6e4a2c'); // 幹
     if (region === 'south') { // 枯れた木
-      rect(r.x - 7, r.y - 34, 14, 58, '#7a6248');
       ctx.strokeStyle = '#7a6248'; ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.moveTo(r.x, r.y - 24); ctx.lineTo(r.x - 34, r.y - 64);
-      ctx.moveTo(r.x, r.y - 30); ctx.lineTo(r.x + 30, r.y - 76);
-      ctx.moveTo(r.x, r.y - 34); ctx.lineTo(r.x + 4, r.y - 90); ctx.stroke();
-      drawStump(r.x + 26, r.y + 18, 30);
-    } else {
-      // 松の木（コード描画ドット絵）
-      rect(r.x - 7, r.y - 6, 14, 34, '#6e4a2c');
-      rect(r.x - 7, r.y - 6, 5, 34, '#7d5734');
-      const greens = region === 'west' ? ['#2e6b34', '#357a3c', '#2a6130'] : ['#2f6b3a', '#378044', '#2a6134'];
-      const layers = [[52, -18], [44, -46], [34, -72], [22, -96]];
-      layers.forEach(([half, top], i) => {
-        ctx.fillStyle = greens[i % 3]; ctx.beginPath();
-        ctx.moveTo(r.x - half, r.y + top + 34); ctx.lineTo(r.x, r.y + top - 16);
-        ctx.lineTo(r.x + half, r.y + top + 34); ctx.closePath(); ctx.fill();
-        rect(r.x - half + 8, r.y + top + 26, half * 2 - 16, 5, 'rgba(0,0,0,.18)');
-      });
-      if (region === 'north') { // 雪をかぶった松
-        circle(r.x, r.y - 104, 15, 'rgba(255,255,255,.92)');
-        circle(r.x - 20, r.y - 66, 14, 'rgba(255,255,255,.88)');
-        circle(r.x + 20, r.y - 66, 14, 'rgba(255,255,255,.88)');
-        circle(r.x, r.y - 32, 20, 'rgba(255,255,255,.78)');
-      }
+      ctx.beginPath(); ctx.moveTo(r.x, r.y - 20); ctx.lineTo(r.x - 32, r.y - 60);
+      ctx.moveTo(r.x, r.y - 24); ctx.lineTo(r.x + 28, r.y - 72);
+      ctx.moveTo(r.x, r.y - 28); ctx.lineTo(r.x + 2, r.y - 86); ctx.stroke();
+    } else { // 松: 三角2段
+      const green = region === 'west' ? '#2e6b34' : '#2f6b3a';
+      ctx.fillStyle = green; ctx.beginPath();
+      ctx.moveTo(r.x - 46, r.y + 2); ctx.lineTo(r.x, r.y - 62); ctx.lineTo(r.x + 46, r.y + 2); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(r.x - 32, r.y - 44); ctx.lineTo(r.x, r.y - 102); ctx.lineTo(r.x + 32, r.y - 44); ctx.closePath(); ctx.fill();
+      if (region === 'north') circle(r.x, r.y - 96, 13, 'rgba(255,255,255,.92)'); // 雪
     }
-  }
-  else if (r.kind === 'rock') {
+  } else if (r.kind === 'rock') {
     ctx.fillStyle = '#8a8a8d'; ctx.beginPath();
-    ctx.moveTo(r.x - 32, r.y + 20); ctx.lineTo(r.x - 24, r.y - 12); ctx.lineTo(r.x - 6, r.y - 30);
-    ctx.lineTo(r.x + 18, r.y - 24); ctx.lineTo(r.x + 32, r.y + 2); ctx.lineTo(r.x + 26, r.y + 20);
-    ctx.closePath(); ctx.fill();
-    ctx.fillStyle = '#9a9a9d'; ctx.beginPath();
-    ctx.moveTo(r.x - 24, r.y - 12); ctx.lineTo(r.x - 6, r.y - 30); ctx.lineTo(r.x + 6, r.y - 8);
-    ctx.lineTo(r.x - 8, r.y + 8); ctx.closePath(); ctx.fill();
-    circle(r.x + 10, r.y - 6, 4, '#e6c34a'); circle(r.x - 14, r.y + 4, 3, '#e6c34a');
-    circle(r.x + 20, r.y + 10, 3, '#7fc4e8');
-    circle(r.x + 34, r.y + 16, 10, '#7d7d80'); circle(r.x - 36, r.y + 17, 8, '#747478');
-    if (region === 'north') circle(r.x, r.y - 24, 18, 'rgba(255,255,255,.85)');
-    if (region === 'south') circle(r.x, r.y + 16, 26, 'rgba(232,200,140,.55)');
-  }
-  else if (r.kind === 'berry') {
-    const greens = ['#2e6b34', '#357a3c', '#2a6130', '#3c8a44'];
-    [[-20, 2, 20], [0, -12, 24], [20, 2, 20], [-10, 10, 18], [12, 10, 18]].forEach(([ox, oy, rad], i) => {
-      circle(r.x + ox, r.y + oy, rad, greens[i % 4]);
-    });
-    for (let i = 0; i < 12; i++) {
-      const a = hash(r.x + i * 7) * Math.PI * 2, d = 8 + hash(r.y + i * 13) * 24;
+    ctx.moveTo(r.x - 32, r.y + 20); ctx.lineTo(r.x - 20, r.y - 14); ctx.lineTo(r.x + 4, r.y - 30);
+    ctx.lineTo(r.x + 28, r.y - 8); ctx.lineTo(r.x + 30, r.y + 20); ctx.closePath(); ctx.fill();
+    circle(r.x + 8, r.y - 6, 4, '#e6c34a'); circle(r.x - 12, r.y + 4, 3, '#e6c34a');
+    if (region === 'north') circle(r.x, r.y - 22, 16, 'rgba(255,255,255,.85)');
+  } else if (r.kind === 'berry') {
+    circle(r.x - 18, r.y + 4, 19, '#2e6b34'); circle(r.x + 18, r.y + 4, 19, '#357a3c');
+    circle(r.x, r.y - 12, 22, '#2a6130');
+    for (let i = 0; i < 7; i++) {
+      const a = hash(r.x + i * 7) * Math.PI * 2, d = 8 + hash(r.y + i * 13) * 20;
       circle(r.x + Math.cos(a) * d, r.y - 2 + Math.sin(a) * d * 0.55, 4, '#c0392b');
-      circle(r.x + Math.cos(a) * d - 1, r.y - 3 + Math.sin(a) * d * 0.55, 1.6, '#e5735f');
     }
-    if (region === 'north') circle(r.x, r.y - 24, 17, 'rgba(255,255,255,.85)');
+    if (region === 'north') circle(r.x, r.y - 26, 15, 'rgba(255,255,255,.85)');
   }
 }
 function drawStructure(s) {
   const horiz = s.w >= s.h;
   if (s.kind === 'stonewall') {
-    // 石積みの壁。縦向きは90度回転して描く
     ctx.save(); ctx.translate(s.x, s.y); if (!horiz) ctx.rotate(Math.PI / 2);
-    const W = (horiz ? s.w : s.h) + 30, H = 72;
-    rect(-W / 2, -H / 2, W, H, '#6f6f72');
-    const rows = 4, bh = H / rows;
-    for (let r = 0; r < rows; r++) {
-      const off = (r % 2) * 22;
-      for (let bx = -W / 2 - 22 + off; bx < W / 2; bx += 44) {
-        const shade = ['#7d7d80', '#8a8a8d', '#747478', '#838387'][(r * 3 + Math.round((bx + W / 2) / 44)) % 4];
-        rect(Math.max(bx, -W / 2) + 2, -H / 2 + r * bh + 2, Math.min(40, W / 2 - bx - 2), bh - 4, shade);
-        rect(Math.max(bx, -W / 2) + 4, -H / 2 + r * bh + 3, 12, 3, 'rgba(255,255,255,.18)');
-      }
-    }
+    const W = (horiz ? s.w : s.h) + 30, H = 64;
+    rect(-W / 2, -H / 2, W, H, '#7d7d80');
+    rect(-W / 2, -H / 2, W, 7, '#9a9a9d');
+    for (let i = 1; i < 4; i++) rect(-W / 2 + i * (W / 4) - 2, -H / 2 + 8, 4, H - 14, '#5c5c5f');
+    rect(-W / 2, -2, W, 4, '#5c5c5f');
     ctx.strokeStyle = '#4c4c4f'; ctx.lineWidth = 3; ctx.strokeRect(-W / 2, -H / 2, W, H);
-    rect(-W / 2, -H / 2, W, 6, '#9a9a9d');
     ctx.restore();
   } else if (s.kind === 'wall' || s.kind === 'gate') {
-    // 木の壁/門（コード描画）。縦向きは90度回転
     ctx.save(); ctx.translate(s.x, s.y - 8); if (!horiz) ctx.rotate(Math.PI / 2);
-    const W = (horiz ? s.w : s.h) + 26, H = 74;
-    const planks = Math.max(4, Math.round(W / 18));
-    for (let i = 0; i < planks; i++) {
-      const px = -W / 2 + i * (W / planks);
-      rect(px + 1, -H / 2 + (i % 2) * 4, W / planks - 2, H - (i % 2) * 4, i % 2 ? '#8a6a44' : '#7a5a3c');
-      rect(px + 3, -H / 2 + 8, 3, H - 18, 'rgba(255,255,255,.10)');
-    }
-    rect(-W / 2, -H / 2 + 12, W, 9, '#6e4a2c');
-    rect(-W / 2, H / 2 - 21, W, 9, '#6e4a2c');
-    circle(-W / 2 + 12, -H / 2 + 16, 3, '#4a3423'); circle(W / 2 - 12, -H / 2 + 16, 3, '#4a3423');
+    const W = (horiz ? s.w : s.h) + 26, H = 68;
+    rect(-W / 2, -H / 2, W, H, '#7a5a3c');
+    for (let i = 1; i < 5; i++) rect(-W / 2 + i * (W / 5) - 1, -H / 2, 3, H, '#63482e');
+    rect(-W / 2, -H / 2 + 10, W, 9, '#6e4a2c');
+    rect(-W / 2, H / 2 - 19, W, 9, '#6e4a2c');
     if (s.kind === 'gate') {
       rect(-4, -H / 2, 8, H, '#5d4037');
-      ctx.strokeStyle = '#4a3423'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.moveTo(-W / 2 + 6, H / 2 - 8); ctx.lineTo(-8, -H / 2 + 8); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(W / 2 - 6, H / 2 - 8); ctx.lineTo(8, -H / 2 + 8); ctx.stroke();
       circle(-12, 0, 5, '#c9a227'); circle(12, 0, 5, '#c9a227');
     }
     ctx.restore();
   } else if (s.kind === 'spike') {
     ctx.save(); ctx.translate(s.x, s.y - 6); if (!horiz) ctx.rotate(Math.PI / 2);
     const W = (horiz ? s.w : s.h) + 30;
-    rect(-W / 2, 22, W, 10, '#6e4a2c');
-    const n = Math.max(5, Math.round(W / 20));
+    rect(-W / 2, 20, W, 10, '#6e4a2c');
+    const n = Math.max(5, Math.round(W / 22));
+    ctx.fillStyle = '#8a6a44';
     for (let i = 0; i < n; i++) {
       const px = -W / 2 + 10 + i * ((W - 20) / (n - 1));
-      ctx.fillStyle = i % 2 ? '#8a6a44' : '#7a5a3c'; ctx.beginPath();
-      ctx.moveTo(px - 8, 28); ctx.lineTo(px, -34); ctx.lineTo(px + 8, 28); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#a07a4e'; ctx.beginPath();
-      ctx.moveTo(px - 2, 28); ctx.lineTo(px, -34); ctx.lineTo(px + 3, 28); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(px - 8, 26); ctx.lineTo(px, -32); ctx.lineTo(px + 8, 26); ctx.closePath(); ctx.fill();
     }
-    rect(-W / 2, 2, W, 7, '#5d4037');
     ctx.restore();
   } else if (s.kind === 'turret') {
     shadow(s.x, s.y + 18, 26);
-    // 土台と大砲（コード描画）
-    rect(s.x - 24, s.y + 8, 48, 12, '#6e4a2c');
-    rect(s.x - 18, s.y - 2, 10, 14, '#7a5a3c'); rect(s.x + 8, s.y - 2, 10, 14, '#7a5a3c');
-    circle(s.x, s.y - 12, 20, '#8a6a44'); circle(s.x, s.y - 12, 14, '#a07a4e');
+    rect(s.x - 24, s.y + 6, 48, 12, '#6e4a2c');
+    circle(s.x, s.y - 10, 19, '#8a6a44');
     const aim = s.aim || 0;
-    ctx.save(); ctx.translate(s.x, s.y - 14); ctx.rotate(aim);
+    ctx.save(); ctx.translate(s.x, s.y - 12); ctx.rotate(aim);
     rect(6, -7, 42, 14, '#4a4a52'); rect(40, -9, 12, 18, '#33333a');
-    rect(12, -10, 8, 4, '#6a6a72'); circle(2, 0, 8, '#c9a227');
     ctx.restore();
   } else if (s.kind === 'campfire') {
     const fl = 1 + Math.sin(performance.now() / 140 + s.id) * 0.08;
     shadow(s.x, s.y + 16, 26);
-    for (let i = 0; i < 8; i++) {
-      const a = i / 8 * Math.PI * 2;
-      circle(s.x + Math.cos(a) * 24, s.y + 10 + Math.sin(a) * 10, 8, i % 2 ? '#8a8a8d' : '#747478');
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2;
+      circle(s.x + Math.cos(a) * 24, s.y + 10 + Math.sin(a) * 10, 8, '#7d7d80');
     }
-    ctx.save(); ctx.translate(s.x, s.y + 8); ctx.rotate(0.5); rect(-24, -4, 48, 9, '#6e4a2c'); ctx.restore();
-    ctx.save(); ctx.translate(s.x, s.y + 8); ctx.rotate(-0.5); rect(-24, -4, 48, 9, '#7a5a3c'); ctx.restore();
-    // 炎
-    ctx.fillStyle = '#e67e22'; ctx.beginPath();
-    ctx.moveTo(s.x - 16, s.y + 8); ctx.lineTo(s.x - 6, s.y - 22 * fl); ctx.lineTo(s.x, s.y - 40 * fl);
-    ctx.lineTo(s.x + 8, s.y - 20 * fl); ctx.lineTo(s.x + 16, s.y + 8); ctx.closePath(); ctx.fill();
+    rect(s.x - 22, s.y + 4, 44, 8, '#6e4a2c');
+    ctx.fillStyle = '#e67e22'; ctx.beginPath(); // 炎（三角2つ）
+    ctx.moveTo(s.x - 15, s.y + 8); ctx.lineTo(s.x, s.y - 38 * fl); ctx.lineTo(s.x + 15, s.y + 8); ctx.closePath(); ctx.fill();
     ctx.fillStyle = '#f5b041'; ctx.beginPath();
-    ctx.moveTo(s.x - 10, s.y + 8); ctx.lineTo(s.x, s.y - 28 * fl); ctx.lineTo(s.x + 10, s.y + 8); ctx.closePath(); ctx.fill();
-    circle(s.x, s.y - 2, 7, '#fde68a');
+    ctx.moveTo(s.x - 8, s.y + 8); ctx.lineTo(s.x, s.y - 24 * fl); ctx.lineTo(s.x + 8, s.y + 8); ctx.closePath(); ctx.fill();
   }
   if (s.hp < s.maxHp && s.kind !== 'campfire') {
     rect(s.x - 24, s.y - 58, 48, 5, 'rgba(0,0,0,.6)');
@@ -1633,6 +1537,8 @@ function draw() {
     camSmooth.y += (camTargetY - camSmooth.y) * ck;
   }
   const camX = camSmooth.x, camY = camSmooth.y;
+  textQueue.length = 0;
+  viewInfo = { camX, camY, zoom, cssW, cssH };
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = false;
@@ -1650,15 +1556,12 @@ function draw() {
     ctx.fillRect(t.ox, t.oy, t.w, t.h); // townGround
   }
 
-  // 草のまだら
-  const tile = 280;
+  // 地面のまだら（粗いタイルで軽く）
+  const tile = 460;
   for (let gx = Math.floor(viewL / tile); gx * tile < viewR; gx++) {
     for (let gy = Math.floor(viewT / tile); gy * tile < viewB; gy++) {
-      const h = hash(gx * 31 + gy * 57);
-      ctx.fillStyle = h > 0.5 ? 'rgba(255,255,220,.045)' : 'rgba(0,40,0,.09)';
+      ctx.fillStyle = hash(gx * 31 + gy * 57) > 0.5 ? 'rgba(255,255,220,.04)' : 'rgba(0,40,0,.08)';
       ctx.fillRect(gx * tile, gy * tile, tile, tile);
-      if (h > 0.8) { ctx.fillStyle = 'rgba(20,50,20,.5)';
-        for (let i = 0; i < 3; i++) ctx.fillRect(gx * tile + hash(gx + gy + i) * 240, gy * tile + hash(gy + i * 3) * 240, 4, 12); }
     }
   }
   // マップ境界
@@ -1673,18 +1576,15 @@ function draw() {
   ctx.fillStyle = 'rgba(230,195,74,.5)';
   for (const r of world.roads || []) {
     if (r.x + r.w < viewL || r.x > viewR || r.y + r.h < viewT || r.y > viewB) continue;
-    if (r.w > r.h) for (let x = Math.max(r.x + 40, Math.floor(viewL / 130) * 130); x < Math.min(r.x + r.w, viewR); x += 130) ctx.fillRect(x, r.y + r.h / 2 - 3, 62, 6);
-    else for (let y = Math.max(r.y + 40, Math.floor(viewT / 130) * 130); y < Math.min(r.y + r.h, viewB); y += 130) ctx.fillRect(r.x + r.w / 2 - 3, y, 6, 62);
+    if (r.w > r.h) for (let x = Math.max(r.x + 40, Math.floor(viewL / 200) * 200); x < Math.min(r.x + r.w, viewR); x += 200) ctx.fillRect(x, r.y + r.h / 2 - 3, 62, 6);
+    else for (let y = Math.max(r.y + 40, Math.floor(viewT / 200) * 200); y < Math.min(r.y + r.h, viewB); y += 200) ctx.fillRect(r.x + r.w / 2 - 3, y, 6, 62);
   }
   // 街の名前（中心付近に表示）
   for (const t of world.towns || []) {
     const cx = t.ox + t.w / 2, cy = t.oy + 220;
     if (!inView(cx, cy, 400)) continue;
-    ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(0,0,0,.45)';
     const label = t.mult > 1 ? `${t.name}（ゾンビ×${t.mult}）` : t.name;
-    ctx.fillRect(cx - 190, cy - 42, 380, 52);
-    ctx.fillStyle = '#ffe082'; ctx.fillText(label, cx, cy - 6);
+    queueText(label, cx, cy - 6, { size: 34, color: '#ffe082', bg: 'rgba(0,0,0,.45)' });
   }
   // 広場
   const plaza = world.plaza;
@@ -1694,10 +1594,6 @@ function draw() {
   circle(plaza.x, plaza.y, plaza.r - 26, '#5f5957');
   ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 3;
   for (let r = 150; r < plaza.r; r += 110) { ctx.beginPath(); ctx.arc(plaza.x, plaza.y, r, 0, Math.PI * 2); ctx.stroke(); }
-  for (let i = 0; i < 16; i++) { // 石畳のひび
-    const a = hash(i * 7) * Math.PI * 2, r = 130 + hash(i * 13) * (plaza.r - 170);
-    rect(plaza.x + Math.cos(a) * r, plaza.y + Math.sin(a) * r, 22, 4, 'rgba(0,0,0,.3)');
-  }
   } // plaza地面
   // 装飾（広場・各地域。画面内だけ描く）
   for (const d of world.decor) {
@@ -1736,8 +1632,8 @@ function draw() {
   circle(plaza.x, plaza.y, 70, '#4a8296');
   rect(plaza.x - 12, plaza.y - 58, 24, 58, '#8a8580');
   circle(plaza.x, plaza.y - 62, 16, '#9a958f');
-  for (let i = 0; i < 6; i++) {
-    const a = now / 700 + i;
+  for (let i = 0; i < 3; i++) {
+    const a = now / 700 + i * 2.1;
     circle(plaza.x + Math.cos(a) * 46, plaza.y + Math.sin(a) * 30, 4, 'rgba(200,240,255,.7)');
   }
   } // plazaInView
@@ -1766,9 +1662,7 @@ function draw() {
   ctx.fillStyle = 'rgba(243,229,245,.9)';
   ctx.beginPath(); ctx.moveTo(base.x, base.y - 78); ctx.lineTo(base.x + 11, base.y - 42);
   ctx.lineTo(base.x, base.y - 24); ctx.lineTo(base.x - 11, base.y - 42); ctx.closePath(); ctx.fill();
-  ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(base.x - 42, base.y + 30, 84, 20);
-  ctx.fillStyle = '#e1bee7'; ctx.fillText('拠点コア', base.x, base.y + 45);
+  queueText('拠点コア', base.x, base.y + 46, { size: 16, color: '#e1bee7', bg: 'rgba(0,0,0,.55)' });
   }
   if (inView(world.merchant.x, world.merchant.y, 200)) drawMerchant(world.merchant.x, world.merchant.y, now);
 
@@ -1778,8 +1672,7 @@ function draw() {
     if (!inView(d.x, d.y)) continue;
     const bobY = Math.sin(now / 300 + d.id) * 3;
     circle(d.x, d.y + 8, 13, 'rgba(0,0,0,.3)');
-    ctx.font = '20px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(dropIcon[d.kind] || '❓', d.x, d.y + 4 + bobY);
+    queueText(dropIcon[d.kind] || '❓', d.x, d.y + 6 + bobY, { size: 22 });
   }
 
   // 建築プレビュー
@@ -1839,11 +1732,9 @@ function draw() {
     }
   }
   floaters = floaters.filter((f) => now - f.born < 800);
-  ctx.font = 'bold 17px sans-serif'; ctx.textAlign = 'center';
   for (const f of floaters) {
     const age = (now - f.born) / 1000;
-    ctx.fillStyle = `rgba(255,235,150,${1 - age})`;
-    ctx.fillText(f.text, f.x, f.y - age * 42);
+    queueText(f.text, f.x, f.y - age * 42, { size: 19, color: '#ffeb96', alpha: 1 - age });
   }
   ctx.restore();
 
@@ -1858,8 +1749,8 @@ function draw() {
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
     const lights = [{ x: myPos.x, y: myPos.y, r: 240, c: 'rgba(255,220,150,.20)' },
       { x: base.x, y: base.y, r: 300, c: 'rgba(186,104,200,.18)' }];
-    for (const s of state.structures) if (s.kind === 'campfire') lights.push({ x: s.x, y: s.y, r: 210, c: 'rgba(255,160,60,.22)' });
-    for (const d of world.decor) if (d.kind === 'lamp') lights.push({ x: d.x, y: d.y, r: 150, c: 'rgba(105,240,90,.16)' });
+    for (const s of state.structures) if (s.kind === 'campfire' && inView(s.x, s.y, 320)) lights.push({ x: s.x, y: s.y, r: 210, c: 'rgba(255,160,60,.22)' });
+    for (const d of world.decor) if (d.kind === 'lamp' && inView(d.x, d.y, 320)) lights.push({ x: d.x, y: d.y, r: 150, c: 'rgba(105,240,90,.16)' });
     for (const L of lights) {
       const sx = (L.x - camX) * zoom, sy = (L.y - camY) * zoom;
       if (sx < -320 || sy < -320 || sx > cssW + 320 || sy > cssH + 320) continue;
@@ -1873,6 +1764,7 @@ function draw() {
     ctx.fillRect(0, 0, cssW, cssH);
     hurtFlash = Math.max(0, hurtFlash - dt * 2.4);
   }
+  flushText(); // 文字は高解像度レイヤーに最後に描く（夜の暗転の上でも読める）
   // ミニマップは毎フレーム描かず間引く
   if (now - lastMinimapAt > 200) { lastMinimapAt = now; drawMinimap(p); }
 }
@@ -1891,36 +1783,36 @@ function drawMinimap(p) {
       g.fillStyle = (BIOMES[t.key] || BIOMES.center).map;
       g.fillRect(t.ox * sx, t.oy * sy, t.w * sx, t.h * sy);
       g.strokeStyle = 'rgba(255,255,255,.35)'; g.strokeRect(t.ox * sx, t.oy * sy, t.w * sx, t.h * sy);
-      g.font = 'bold 9px sans-serif'; g.textAlign = 'center';
+      g.font = 'bold 17px sans-serif'; g.textAlign = 'center';
       g.fillStyle = t.key === 'north' || t.key === 'south' ? '#5d4037' : '#ffe082';
       g.fillText(t.mult > 1 ? `${t.name}×${t.mult}` : t.name, (t.ox + t.w / 2) * sx, (t.oy + 300) * sy);
     }
     g.fillStyle = 'rgba(200,200,200,.35)';
-    for (const b of world.buildings) g.fillRect(b.x * sx - 1.5, b.y * sy - 1.5, 3, 3);
+    for (const b of world.buildings) g.fillRect(b.x * sx - 3, b.y * sy - 3, 6, 6);
     g.fillStyle = 'rgba(140,140,140,.8)';
     g.beginPath(); g.arc(world.plaza.x * sx, world.plaza.y * sy, world.plaza.r * sx, 0, Math.PI * 2); g.fill();
-    g.font = '9px sans-serif'; g.textAlign = 'center'; g.fillStyle = '#fff';
+    g.font = '16px sans-serif'; g.textAlign = 'center'; g.fillStyle = '#fff';
     g.fillText('広場', world.plaza.x * sx, world.plaza.y * sy - world.plaza.r * sy - 3);
     g.fillStyle = '#ba68c8';
-    g.beginPath(); g.arc(world.base.x * sx, world.base.y * sy, 4, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(world.base.x * sx, world.base.y * sy, 8, 0, Math.PI * 2); g.fill();
     g.fillStyle = '#ffe082';
-    g.beginPath(); g.arc(world.merchant.x * sx, world.merchant.y * sy, 3, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.arc(world.merchant.x * sx, world.merchant.y * sy, 6, 0, Math.PI * 2); g.fill();
   }
   mm.clearRect(0, 0, W, H);
   mm.drawImage(minimapStatic, 0, 0);
   for (const e of state.enemies) {
     if (e.kind !== 'boss') continue;
     mm.fillStyle = '#69f05a';
-    mm.beginPath(); mm.arc(e.x * sx, e.y * sy, 5, 0, Math.PI * 2); mm.fill();
-    mm.fillStyle = '#10240f'; mm.font = 'bold 8px sans-serif'; mm.textAlign = 'center';
-    mm.fillText('王', e.x * sx, e.y * sy + 3);
+    mm.beginPath(); mm.arc(e.x * sx, e.y * sy, 10, 0, Math.PI * 2); mm.fill();
+    mm.fillStyle = '#10240f'; mm.font = 'bold 15px sans-serif'; mm.textAlign = 'center';
+    mm.fillText('王', e.x * sx, e.y * sy + 5);
   }
   for (const pl of state.players) {
     const px = (pl.id === myId && pred) ? pred.x : pl.x;
     const py = (pl.id === myId && pred) ? pred.y : pl.y;
     mm.fillStyle = pl.color;
-    mm.beginPath(); mm.arc(px * sx, py * sy, pl.id === myId ? 4 : 3.2, 0, Math.PI * 2); mm.fill();
-    mm.strokeStyle = '#fff'; mm.lineWidth = 1; mm.stroke();
+    mm.beginPath(); mm.arc(px * sx, py * sy, pl.id === myId ? 8 : 6.4, 0, Math.PI * 2); mm.fill();
+    mm.strokeStyle = '#fff'; mm.lineWidth = 2; mm.stroke();
   }
 }
 
@@ -1946,6 +1838,10 @@ if (new URLSearchParams(location.search).get('test') === '1') {
     setWorldState: (w, s, id) => { world = w; state = s; myId = id;
       snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null; },
     setStick: (dx, dy) => { stick.dx = dx; stick.dy = dy; },
+    queueText, flushText, drawCar, draw,
+    getTextQueue: () => textQueue,
+    textCanvas,
+    setViewInfo: (v) => { viewInfo = v; },
     getPred: () => pred,
     setPred: (v) => { pred = v; },
   };
