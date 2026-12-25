@@ -84,16 +84,21 @@ function flushText() {
     #hotbar .slot { width: 54px; height: 54px; border-radius: 12px; touch-action: none; }
     #hotbar .slot.selected { border-color: #ffd54f; box-shadow: 0 0 0 2px rgba(255,213,79,.55); }
     .slot .sname { font-size: 10px; } .slot .count { font-size: 13px; }
-    /* フローティングスティック: 普段は左下に半透明、触った場所に出る */
-    #stickBase { width: 124px; height: 124px; left: 22px;
-      bottom: calc(92px + env(safe-area-inset-bottom));
-      background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.22);
-      opacity: .6; z-index: 6; pointer-events: none; }
-    #stickBase.active { opacity: 1; background: rgba(255,255,255,.1);
-      border-color: rgba(255,255,255,.45); }
-    #stickKnob { width: 52px; height: 52px; background: rgba(255,255,255,.4); }
-    .stickArrow { position: absolute; color: rgba(255,255,255,.55); font-size: 15px;
-      transform: translate(-50%,-50%); pointer-events: none; }
+    /* 十字キー: 左下に半透明の十字（上下左右のみ・斜めなし） */
+    #stickBase { display: none !important; }
+    #dpad { position: absolute; left: calc(14px + env(safe-area-inset-left));
+      bottom: calc(84px + env(safe-area-inset-bottom)); width: 156px; height: 156px;
+      z-index: 6; touch-action: none; user-select: none; -webkit-user-select: none; }
+    .dpadBtn { position: absolute; width: 52px; height: 52px; padding: 0;
+      background: rgba(255,255,255,.10); border: 2px solid rgba(255,255,255,.35);
+      border-radius: 12px; color: rgba(255,255,255,.85); font-size: 22px; line-height: 1;
+      touch-action: none; user-select: none; -webkit-user-select: none; }
+    .dpadBtn.held { background: rgba(255,213,79,.55);
+      border-color: rgba(255,213,79,.9); color: #fff; }
+    #dpadUp { left: 52px; top: 0; } #dpadDown { left: 52px; bottom: 0; }
+    #dpadLeft { left: 0; top: 52px; } #dpadRight { right: 0; top: 52px; }
+    .dpadCenter { position: absolute; left: 52px; top: 52px; width: 52px; height: 52px;
+      background: rgba(255,255,255,.06); border-radius: 12px; pointer-events: none; }
     /* 右下: 大きな攻撃ボタン1つ＋文脈ボタン（必要なときだけ）＋建築アイコン */
     #touchBtns { display: contents; }
     .touchBtn { touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -119,11 +124,15 @@ function flushText() {
       #btnAttack { width: 84px; height: 84px; bottom: calc(78px + env(safe-area-inset-bottom)); }
       #btnInteract { bottom: calc(92px + env(safe-area-inset-bottom)); }
       #btnBuild { bottom: calc(172px + env(safe-area-inset-bottom)); }
-      #stickBase { width: 112px; height: 112px; bottom: calc(80px + env(safe-area-inset-bottom)); }
+      #dpad { width: 132px; height: 132px; bottom: calc(76px + env(safe-area-inset-bottom)); }
+      .dpadBtn, .dpadCenter { width: 44px; height: 44px; }
+      #dpadUp { left: 44px; } #dpadDown { left: 44px; }
+      #dpadLeft { top: 44px; } #dpadRight { top: 44px; }
+      .dpadCenter { left: 44px; top: 44px; }
       #bars .bar { width: 48px; }
     }
     @media (hover: hover) and (pointer: fine) {
-      #stickBase { opacity: .3; } #stickBase.active { opacity: .8; }
+      #dpad { opacity: .55; } #dpad:hover { opacity: 1; }
       #btnAttack, #btnBuild { opacity: .6; } #btnAttack:hover, #btnBuild:hover { opacity: 1; }
     }
     .bagIcon,.hotIcon,.bagDetailIcon{image-rendering:pixelated}`;
@@ -139,7 +148,18 @@ let snapBuffer = [], renderStates = new Map();
 let pred = null, camSmooth = null, lastFrameAt = 0;
 let fxList = [], floaters = [];
 let keys = {}, mouse = { x: 0, y: 0, down: false, seen: false, type: '' };
-let stick = { active: false, dx: 0, dy: 0, id: null, ox: 0, oy: 0 };
+let dpad = { dir: null, id: null }; // 十字キー（上下左右のみ）
+let keyDirStack = []; // PC: 最後に押した方向を優先（斜めにしない）
+let myDir = 'down'; // 自プレイヤーの向き（4方向）
+const DIR_VEC = { up: { dx: 0, dy: -1 }, down: { dx: 0, dy: 1 },
+  left: { dx: -1, dy: 0 }, right: { dx: 1, dy: 0 } };
+const KEY_DIR = { w: 'up', arrowup: 'up', s: 'down', arrowdown: 'down',
+  a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right' };
+function dirOfMove(mv) {
+  if (mv.dx > 0) return 'right'; if (mv.dx < 0) return 'left';
+  if (mv.dy > 0) return 'down'; if (mv.dy < 0) return 'up';
+  return null;
+}
 let lastMinimapAt = 0, minimapStatic = null, minimapStaticWorld = null;
 let hudSig = '', cachedSets = null, cachedSetsAt = 0;
 let attackHeld = false, lastAttackSent = 0, lastInputSent = 0, selectedNameTimer = null;
@@ -271,8 +291,25 @@ function bufferPosInner(key, cur, now) {
     const dist = Math.hypot(after.ent.x - before.ent.x, after.ent.y - before.ent.y);
     if (dist > 260) return { x: after.ent.x, y: after.ent.y, aim: after.ent.aim, snap: true };
     const a = Math.min(1, Math.max(0, (target - before.time) / Math.max(1, after.time - before.time)));
-    return { x: before.ent.x + (after.ent.x - before.ent.x) * a,
-      y: before.ent.y + (after.ent.y - before.ent.y) * a,
+    // プレイヤーも敵も4方向直線移動。補間もL字にして斜めに切らない
+    // （先に進む軸は、前のスナップショットの向きで決める）
+    const dxT = after.ent.x - before.ent.x, dyT = after.ent.y - before.ent.y;
+    const horizontalFirst = before.ent.dir
+      ? (before.ent.dir === 'left' || before.ent.dir === 'right')
+      : Math.abs(dxT) >= Math.abs(dyT);
+    const total = Math.abs(dxT) + Math.abs(dyT);
+    const traveled = a * total;
+    let ix = before.ent.x, iy = before.ent.y;
+    if (horizontalFirst) {
+      const first = Math.min(Math.abs(dxT), traveled);
+      ix += Math.sign(dxT) * first;
+      iy += Math.sign(dyT) * Math.max(0, traveled - Math.abs(dxT));
+    } else {
+      const first = Math.min(Math.abs(dyT), traveled);
+      iy += Math.sign(dyT) * first;
+      ix += Math.sign(dxT) * Math.max(0, traveled - Math.abs(dyT));
+    }
+    return { x: ix, y: iy,
       aim: angleLerp(before.ent.aim || 0, after.ent.aim || 0, a) };
   }
   // 最新スナップショットより先は、直前の速度で少しだけ外挿して止める（受信の揺れ対策）
@@ -281,7 +318,9 @@ function bufferPosInner(key, cur, now) {
     const vy = (before.ent.y - beforePrev.ent.y) / ((before.time - beforePrev.time) / 1000);
     if (Math.hypot(vx, vy) < 420) {
       const extra = Math.min(0.1, Math.max(0, (target - before.time) / 1000));
-      return { x: before.ent.x + vx * extra, y: before.ent.y + vy * extra, aim: before.ent.aim };
+      // 外挿も4方向のみ（大きい軸だけ）
+      if (Math.abs(vx) >= Math.abs(vy)) return { x: before.ent.x + vx * extra, y: before.ent.y, aim: before.ent.aim };
+      return { x: before.ent.x, y: before.ent.y + vy * extra, aim: before.ent.aim };
     }
   }
   return { x: before.ent.x, y: before.ent.y, aim: before.ent.aim };
@@ -301,7 +340,9 @@ function renderView(key, cur, now, dt, isPlayer) {
     rs.walk += dist / (isPlayer ? 19 : 11);
     const speed = dist / Math.max(0.001, dt);
     const blendTarget = speed > 14 ? 1 : 0;
-    rs.blend += (blendTarget - rs.blend) * (1 - Math.exp(-dt * 10));
+    // プレイヤーは青鬼風に即時切替（止まるとピタッと止まる）、敵は従来通り滑らか
+    rs.blend = isPlayer ? blendTarget
+      : rs.blend + (blendTarget - rs.blend) * (1 - Math.exp(-dt * 10));
     rs.aim = angleLerp(rs.aim, pos.aim || 0, 1 - Math.exp(-dt * (isSelf ? 20 : 12)));
   }
   return { ...cur, x: rs.x, y: rs.y, walk: rs.walk, aim: rs.aim,
@@ -349,66 +390,117 @@ function clientSolids(ent) {
   }
   return solids;
 }
-function resolveCircleClient(ent, r, cx, cy, cr) {
-  const dx = ent.x - cx, dy = ent.y - cy;
-  const d2 = dx * dx + dy * dy, rr = cr + r;
-  if (d2 >= rr * rr) return false;
-  const d = Math.sqrt(d2);
-  if (d > 0.01) { ent.x = cx + (dx / d) * rr; ent.y = cy + (dy / d) * rr; }
-  else ent.y = cy + rr;
-  return true;
+// 軸固定の衝突（サーバーと同じ）。押し出しは移動軸方向だけなので斜めに滑らない
+function resolveCircleAxisClient(ent, r, cx, cy, cr, axis, dir) {
+  const rr = cr + r;
+  if (axis === 'x') {
+    const dy = ent.y - cy;
+    if (Math.abs(dy) >= rr) return false;
+    const dx = ent.x - cx;
+    if (dx * dx + dy * dy >= rr * rr) return false;
+    const boundary = cx - Math.sign(dir) * Math.sqrt(rr * rr - dy * dy);
+    if (dir > 0 && ent.x > boundary && ent.x <= cx) { ent.x = boundary; return true; }
+    if (dir < 0 && ent.x < boundary && ent.x >= cx) { ent.x = boundary; return true; }
+    return false;
+  }
+  const dx = ent.x - cx;
+  if (Math.abs(dx) >= rr) return false;
+  const dy = ent.y - cy;
+  if (dx * dx + dy * dy >= rr * rr) return false;
+  const boundary = cy - Math.sign(dir) * Math.sqrt(rr * rr - dx * dx);
+  if (dir > 0 && ent.y > boundary && ent.y <= cy) { ent.y = boundary; return true; }
+  if (dir < 0 && ent.y < boundary && ent.y >= cy) { ent.y = boundary; return true; }
+  return false;
 }
-function resolveRectClient(ent, r, s, axis, dir) {
-  const cx = Math.max(s.x - s.hw, Math.min(s.x + s.hw, ent.x));
-  const cy = Math.max(s.y - s.hh, Math.min(s.y + s.hh, ent.y));
+function resolveRectAxisClient(ent, r, s, axis, dir) {
+  if (axis === 'x') {
+    const dyAbs = Math.abs(ent.y - s.y);
+    if (dyAbs >= s.hh + r) return false;
+    const xExtent = s.hw + Math.sqrt(Math.max(0, r * r - Math.max(0, dyAbs - s.hh) ** 2));
+    if (Math.abs(ent.x - s.x) >= xExtent) return false;
+    const boundary = s.x - Math.sign(dir) * xExtent;
+    if (dir > 0 && ent.x > boundary && ent.x <= s.x) { ent.x = boundary; return true; }
+    if (dir < 0 && ent.x < boundary && ent.x >= s.x) { ent.x = boundary; return true; }
+    return false;
+  }
+  const dxAbs = Math.abs(ent.x - s.x);
+  if (dxAbs >= s.hw + r) return false;
+  const yExtent = s.hh + Math.sqrt(Math.max(0, r * r - Math.max(0, dxAbs - s.hw) ** 2));
+  if (Math.abs(ent.y - s.y) >= yExtent) return false;
+  const boundary = s.y - Math.sign(dir) * yExtent;
+  if (dir > 0 && ent.y > boundary && ent.y <= s.y) { ent.y = boundary; return true; }
+  if (dir < 0 && ent.y < boundary && ent.y >= s.y) { ent.y = boundary; return true; }
+  return false;
+}
+function overlapPushesClient(ent, r, cx, cy, hw, hh, isCircle) {
   const dx = ent.x - cx, dy = ent.y - cy;
-  const d2 = dx * dx + dy * dy;
-  if (d2 > 0.0001) {
-    if (d2 >= r * r) return false;
-    const d = Math.sqrt(d2);
-    ent.x = cx + (dx / d) * r;
-    ent.y = cy + (dy / d) * r;
-    return true;
+  let xExtent, yExtent;
+  if (isCircle) {
+    const rr = hw + r;
+    if (dx * dx + dy * dy >= rr * rr) return null;
+    xExtent = Math.sqrt(Math.max(0, rr * rr - dy * dy));
+    yExtent = Math.sqrt(Math.max(0, rr * rr - dx * dx));
+  } else {
+    if (Math.abs(dx) >= hw + r || Math.abs(dy) >= hh + r) return null;
+    xExtent = hw + Math.sqrt(Math.max(0, r * r - Math.max(0, Math.abs(dy) - hh) ** 2));
+    yExtent = hh + Math.sqrt(Math.max(0, r * r - Math.max(0, Math.abs(dx) - hw) ** 2));
   }
-  if (axis === 'x' && dir) ent.x = s.x - Math.sign(dir) * (s.hw + r);
-  else if (axis === 'y' && dir) ent.y = s.y - Math.sign(dir) * (s.hh + r);
-  else {
-    const pushL = ent.x - (s.x - s.hw - r), pushR = (s.x + s.hw + r) - ent.x;
-    const pushU = ent.y - (s.y - s.hh - r), pushD = (s.y + s.hh + r) - ent.y;
-    const m = Math.min(pushL, pushR, pushU, pushD);
-    if (m === pushL) ent.x = s.x - s.hw - r;
-    else if (m === pushR) ent.x = s.x + s.hw + r;
-    else if (m === pushU) ent.y = s.y - s.hh - r;
-    else ent.y = s.y + s.hh + r;
-  }
-  return true;
+  return [
+    { axis: 'x', to: cx - xExtent, amount: ent.x - (cx - xExtent) },
+    { axis: 'x', to: cx + xExtent, amount: (cx + xExtent) - ent.x },
+    { axis: 'y', to: cy - yExtent, amount: ent.y - (cy - yExtent) },
+    { axis: 'y', to: cy + yExtent, amount: (cy + yExtent) - ent.y },
+  ].filter((p) => p.amount > 0.001);
 }
 function collideClient(ent, axis = null, dir = 0, solids = null) {
   const r = PLAYER_RADIUS;
+  const list = solids || clientSolids(ent);
+  if (axis && dir) {
+    if (axis === 'x') ent.x = Math.max(r, Math.min(world.w - r, ent.x));
+    else ent.y = Math.max(r, Math.min(world.h - r, ent.y));
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      if (resolveCircleAxisClient(ent, r, world.plaza.x, world.plaza.y, 95, axis, dir)) moved = true;
+      if (resolveCircleAxisClient(ent, r, world.base.x, world.base.y, 46, axis, dir)) moved = true;
+      for (const sd of list) {
+        const dx = ent.x - sd.x, dy = ent.y - sd.y;
+        if (sd.cr) {
+          if (Math.abs(dx) > sd.cr + r || Math.abs(dy) > sd.cr + r) continue;
+          if (resolveCircleAxisClient(ent, r, sd.x, sd.y, sd.cr, axis, dir)) moved = true;
+        } else {
+          if (Math.abs(dx) > sd.hw + r || Math.abs(dy) > sd.hh + r) continue;
+          if (resolveRectAxisClient(ent, r, sd, axis, dir)) moved = true;
+        }
+      }
+      if (axis === 'x') ent.x = Math.max(r, Math.min(world.w - r, ent.x));
+      else ent.y = Math.max(r, Math.min(world.h - r, ent.y));
+      if (!moved) break;
+    }
+    return;
+  }
   ent.x = Math.max(r, Math.min(world.w - r, ent.x));
   ent.y = Math.max(r, Math.min(world.h - r, ent.y));
-  const list = solids || clientSolids(ent);
-  for (let pass = 0; pass < 3; pass++) {
-    let moved = false;
-    if (resolveCircleClient(ent, r, world.plaza.x, world.plaza.y, 95)) moved = true;
-    if (resolveCircleClient(ent, r, world.base.x, world.base.y, 46)) moved = true;
+  for (let pass = 0; pass < 8; pass++) {
+    let best = null;
+    const consider = (cx, cy, hw, hh, isCircle) => {
+      const pushes = overlapPushesClient(ent, r, cx, cy, hw, hh, isCircle);
+      if (!pushes) return;
+      for (const p of pushes) if (!best || p.amount < best.amount) best = p;
+    };
+    consider(world.plaza.x, world.plaza.y, 95, 95, true);
+    consider(world.base.x, world.base.y, 46, 46, true);
     for (const sd of list) {
-      const dx = ent.x - sd.x, dy = ent.y - sd.y;
-      if (sd.cr) {
-        if (Math.abs(dx) > sd.cr + r || Math.abs(dy) > sd.cr + r) continue;
-        if (resolveCircleClient(ent, r, sd.x, sd.y, sd.cr)) moved = true;
-      } else {
-        if (Math.abs(dx) > sd.hw + r || Math.abs(dy) > sd.hh + r) continue;
-        if (resolveRectClient(ent, r, sd, axis, dir)) moved = true;
-      }
+      if (Math.abs(ent.x - sd.x) > (sd.cr || sd.hw) + r || Math.abs(ent.y - sd.y) > (sd.cr || sd.hh) + r) continue;
+      consider(sd.x, sd.y, sd.cr || sd.hw, sd.cr || sd.hh, !!sd.cr);
     }
-    ent.x = Math.max(r, Math.min(world.w - r, ent.x));
-    ent.y = Math.max(r, Math.min(world.h - r, ent.y));
-    if (!moved) break;
+    if (!best) break;
+    if (best.axis === 'x') ent.x = Math.max(r, Math.min(world.w - r, best.to));
+    else ent.y = Math.max(r, Math.min(world.h - r, best.to));
   }
 }
-// 軸分離＋細かい刻みで移動（サーバーの moveEntity と同じ）。壁沿いに滑り、角で引っかからない。
+// 4方向直線移動（サーバーの moveEntity と同じ）。斜めの移動量は大きい軸だけ採用する
 function moveClient(ent, mx, my) {
+  if (Math.abs(mx) >= Math.abs(my)) my = 0; else mx = 0;
   const solids = clientSolids(ent);
   const startX = ent.x, startY = ent.y;
   const steps = Math.max(1, Math.min(8, Math.ceil(Math.max(Math.abs(mx), Math.abs(my)) / 6)));
@@ -433,11 +525,9 @@ function updatePrediction(p, dt) {
   const mv = currentMove();
   const sp = 143 * (keys['shift'] ? 1.45 : 1); // サーバーのPLAYER_SPEEDと同じ
   const inputSpeed = Math.hypot(mv.dx, mv.dy) * sp;
-  // 加速は滑らかに、停止は素早く（指を離したらその場で止まる。滑って戻らない）
-  const k = 1 - Math.exp(-dt * (inputSpeed < 5 ? 30 : 16));
-  pred.vx += (mv.dx * sp - pred.vx) * k;
-  pred.vy += (mv.dy * sp - pred.vy) * k;
-  if (inputSpeed < 5 && Math.hypot(pred.vx, pred.vy) < 6) { pred.vx = 0; pred.vy = 0; }
+  // 青鬼風: 加減速なしの等速直線移動。押した瞬間に動き出し、離した瞬間にピタッと止まる
+  pred.vx = mv.dx * sp;
+  pred.vy = mv.dy * sp;
   const moved = moveClient(pred, pred.vx * dt, pred.vy * dt);
   if (moved.blockedX) pred.vx = 0; // 壁向きの速度を残さない（張り付いて動けなくなるのを防ぐ）
   if (moved.blockedY) pred.vy = 0;
@@ -457,12 +547,18 @@ function updatePrediction(p, dt) {
     const back = -(ex * (pred.lastDirX || 0) + ey * (pred.lastDirY || 0)); // サーバーが後ろにいる量
     if (back <= 2 || pred.stopWait > 0.7) {
       const pull = 1 - Math.exp(-dt * (pred.stopWait > 0.7 ? 2.5 : 5));
-      moveClient(pred, ex * pull, ey * pull);
+      // 補正も1軸だけ（斜めに寄せない）。大きいずれの軸から直す
+      if (Math.abs(ex) >= Math.abs(ey)) moveClient(pred, ex * pull, 0);
+      else moveClient(pred, 0, ey * pull);
     }
     // back > 2 の間はその場で静止してサーバーの到着を待つ（戻らない）
   } else if (err > 56) {
     const pull = (err - 56) * (1 - Math.exp(-dt * 6));
-    moveClient(pred, (ex / err) * pull, (ey / err) * pull);
+    // 移動中は進行軸方向の補正だけ（直交軸は方向転換後・停止時に直す）
+    if (mv.dx !== 0) moveClient(pred, Math.sign(ex) * Math.min(Math.abs(ex), pull), 0);
+    else if (mv.dy !== 0) moveClient(pred, 0, Math.sign(ey) * Math.min(Math.abs(ey), pull));
+    else if (Math.abs(ex) >= Math.abs(ey)) moveClient(pred, Math.sign(ex) * Math.min(Math.abs(ex), pull), 0);
+    else moveClient(pred, 0, Math.sign(ey) * Math.min(Math.abs(ey), pull));
   }
   return pred;
 }
@@ -1258,21 +1354,25 @@ canvas.addEventListener('pointerdown', (e) => {
     doAttack();
     return;
   }
-  // スマホ: 左下エリアを触った場所にスティックが出る（画面タップでは攻撃しない）
-  if (stickStartAt(pos.x, pos.y, e.pointerId)) e.preventDefault();
+  // スマホの移動は左下の十字キー（画面タップでは攻撃も移動もしない）
 });
 window.addEventListener('pointermove', (e) => {
-  if (!stick.active || e.pointerId !== stick.id) return;
+  if (dpad.id === null || e.pointerId !== dpad.id) return;
   const pos = screenToLocal(e.clientX, e.clientY);
-  stickMoveAt(pos.x, pos.y);
+  dpadMoveAt(pos.x, pos.y);
 });
-window.addEventListener('pointerup', (e) => { mouse.down = false; stickEnd(e.pointerId); });
-window.addEventListener('pointercancel', (e) => { mouse.down = false; stickEnd(e.pointerId); });
+window.addEventListener('pointerup', (e) => { mouse.down = false; dpadEnd(e.pointerId); });
+window.addEventListener('pointercancel', (e) => { mouse.down = false; dpadEnd(e.pointerId); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 window.addEventListener('keydown', (e) => {
   if (e.target.tagName === 'INPUT') return;
   keys[e.key.toLowerCase()] = true;
+  const kd = KEY_DIR[e.key.toLowerCase()];
+  if (kd && !e.repeat) { // 最後に押した方向を優先（斜め移動にしない）
+    keyDirStack = keyDirStack.filter((d) => d !== kd);
+    keyDirStack.push(kd);
+  }
   if (e.key === ' ') { attackHeld = true; doAttack(); e.preventDefault(); }
   if (e.key.toLowerCase() === 'e') send({ t: 'interact' });
   if (e.key.toLowerCase() === 'f') {
@@ -1299,62 +1399,58 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
   keys[e.key.toLowerCase()] = false;
+  const kd = KEY_DIR[e.key.toLowerCase()];
+  if (kd) { // 同じ方向のもう一方のキー（WASD/矢印）が押されていなければ外す
+    const still = Object.keys(KEY_DIR).some((k) => KEY_DIR[k] === kd && keys[k]);
+    if (!still) keyDirStack = keyDirStack.filter((d) => d !== kd);
+  }
   if (e.key === ' ') attackHeld = false;
 });
 
-// スマホ用フローティングスティック: 左下エリアの触った場所にスティックが出る
-function stickDirFromOffset(dx, dy) {
-  const len = Math.hypot(dx, dy);
-  if (len < 8) return { dx: 0, dy: 0 };
-  const n = Math.min(1, len / 44);
-  return { dx: dx / len * n, dy: dy / len * n };
+// スマホ用十字キー: 左下の十字を押した方向にだけ直線移動（斜めなし）
+function dpadDirFromOffset(dx, dy) {
+  // 中心からのずれを4方向のどれかに丸める（中心付近はnull）
+  if (Math.hypot(dx, dy) < 14) return null;
+  if (Math.abs(dx) >= Math.abs(dy)) return dx > 0 ? 'right' : 'left';
+  return dy > 0 ? 'down' : 'up';
 }
 function panelOpen() {
   return !$('bagPanel').classList.contains('hidden')
     || !$('merchantPanel').classList.contains('hidden');
 }
-function stickStartAt(x, y, id) {
-  if (stick.active || panelOpen() || !world) return false;
-  const cssW = Number(canvas.dataset.cssW) || wrap.clientWidth || 800;
-  const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight || 450;
-  if (x > cssW * 0.55 || y < cssH * 0.32) return false; // 左下エリアだけ
-  stick.active = true; stick.id = id; stick.ox = x; stick.oy = y;
-  stick.dx = 0; stick.dy = 0;
-  const base = $('stickBase');
-  if (base) {
-    const r = 62;
-    base.style.left = `${Math.max(6, Math.min(cssW - r * 2 - 6, x - r))}px`;
-    base.style.top = `${Math.max(6, Math.min(cssH - r * 2 - 6, y - r))}px`;
-    base.style.bottom = 'auto';
-    base.classList.add('active');
-  }
+function dpadSetDir(dir) {
+  if (dpad.dir === dir) return;
+  dpad.dir = dir;
+  document.querySelectorAll('.dpadBtn').forEach((b) =>
+    b.classList.toggle('held', b.dataset.dir === dir));
+}
+function dpadCenter() {
+  const el = $('dpad');
+  if (!el) return null;
+  return { x: el.offsetLeft + el.offsetWidth / 2, y: el.offsetTop + el.offsetHeight / 2 };
+}
+function dpadMoveAt(x, y) {
+  const c = dpadCenter();
+  if (!c) return;
+  const dir = dpadDirFromOffset(x - c.x, y - c.y);
+  if (dir) dpadSetDir(dir); // 中心付近では直前の方向を維持（指ずらしで切り替わる）
+}
+function dpadStartAt(x, y, id) {
+  if (dpad.id !== null || panelOpen() || !world) return false;
+  dpad.id = id;
+  const c = dpadCenter();
+  const dir = c ? dpadDirFromOffset(x - c.x, y - c.y) : null;
+  if (dir) dpadSetDir(dir);
   return true;
 }
-function stickMoveAt(x, y) {
-  if (!stick.active) return;
-  let dx = x - stick.ox, dy = y - stick.oy;
-  const len = Math.hypot(dx, dy);
-  const knob = $('stickKnob');
-  if (knob) {
-    const k = len > 40 ? 40 / len : 1;
-    knob.style.transform = `translate(calc(-50% + ${dx * k}px), calc(-50% + ${dy * k}px))`;
-  }
-  const d = stickDirFromOffset(dx, dy);
-  stick.dx = d.dx; stick.dy = d.dy;
-}
-function stickEnd(id) {
-  if (!stick.active || (id != null && id !== stick.id)) return;
-  stick.active = false; stick.dx = 0; stick.dy = 0; stick.id = null;
-  const base = $('stickBase'), knob = $('stickKnob');
-  if (knob) knob.style.transform = 'translate(-50%,-50%)';
-  if (base) {
-    base.classList.remove('active');
-    base.style.left = ''; base.style.top = ''; base.style.bottom = ''; // 左下の待機位置へ
-  }
-  sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める（キャラが戻らない）
+function dpadEnd(id) {
+  if (dpad.id === null || (id != null && id !== dpad.id)) return;
+  dpad.id = null;
+  dpadSetDir(null);
+  sendInput(); // 指を離した瞬間に入力ゼロを送り、サーバー側もすぐ止める
 }
 function cancelInputs() {
-  stickEnd(stick.id);
+  dpadEnd(dpad.id);
   attackHeld = false; mouse.down = false;
   const atk = $('btnAttack'); if (atk) atk.classList.remove('held');
 }
@@ -1362,20 +1458,39 @@ function initControlsUI() {
   if (!document.getElementById('controlsStyle')) {
     const style = document.createElement('style');
     style.id = 'controlsStyle';
-    style.textContent = `#canvas { image-rendering: pixelated; }
-      #stickBase { touch-action: none; user-select: none; -webkit-user-select: none; }`;
+    style.textContent = `#canvas { image-rendering: pixelated; }`;
     document.head.appendChild(style);
   }
-  const base = $('stickBase');
-  if (base && !base.querySelector('.stickArrow')) {
-    // 待機中も方向が分かる半透明の矢印（写真の方向キー風）
-    for (const [ch, l, t] of [['▲', 50, 12], ['▼', 50, 88], ['◀', 12, 50], ['▶', 88, 50]]) {
-      const sp = document.createElement('span');
-      sp.className = 'stickArrow'; sp.textContent = ch;
-      sp.style.left = l + '%'; sp.style.top = t + '%';
-      base.appendChild(sp);
-    }
+  if ($('dpad')) return;
+  const game = $('game');
+  if (!game) return;
+  const pad = document.createElement('div');
+  pad.id = 'dpad';
+  pad.setAttribute('aria-label', '十字キー');
+  const center = document.createElement('div');
+  center.className = 'dpadCenter';
+  pad.appendChild(center);
+  for (const [dir, ch, label] of [['up', '▲', '上'], ['down', '▼', '下'],
+      ['left', '◀', '左'], ['right', '▶', '右']]) {
+    const b = document.createElement('button');
+    b.className = 'dpadBtn';
+    b.id = 'dpad' + dir[0].toUpperCase() + dir.slice(1);
+    b.dataset.dir = dir;
+    b.textContent = ch;
+    b.setAttribute('aria-label', label);
+    pad.appendChild(b);
   }
+  pad.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const pos = screenToLocal(e.clientX, e.clientY);
+    if (dpadStartAt(pos.x, pos.y, e.pointerId)) {
+      // ボタンを直接押した場合はその方向を優先
+      const dir = e.target && e.target.dataset ? e.target.dataset.dir : null;
+      if (dir) dpadSetDir(dir);
+    }
+  });
+  pad.addEventListener('contextmenu', (e) => e.preventDefault());
+  game.appendChild(pad);
 }
 
 function bindHold(id, onDown, onUp) {
@@ -1457,19 +1572,21 @@ function initSimpleUI() {
   }
   const help = document.querySelector && document.querySelector('.controlsHelp');
   if (help) help.innerHTML =
-    'スマホ: 左下を触るとスティックが出て移動 ・ 右下の大きなボタンで攻撃（押しっぱなし可）<br>' +
+    'スマホ: 左下の十字キーで上下左右に移動（斜めなし） ・ 右下の大きなボタンで攻撃（押しっぱなし可）<br>' +
     '近くに商人や車があるときだけ「話す／調べる」ボタンが出る ・ 下の手持ちと🎒で鞄<br>' +
     'PC: WASD/矢印 移動 ・ クリック/Space 攻撃 ・ E 調べる ・ 1〜5 切替 ・ F 使う ・ Tab/B 鞄 ・ C 建築 ・ R 縦横切替';
 }
 function currentMove() {
-  let dx = stick.dx, dy = stick.dy;
-  if (keys['a'] || keys['arrowleft']) dx -= 1;
-  if (keys['d'] || keys['arrowright']) dx += 1;
-  if (keys['w'] || keys['arrowup']) dy -= 1;
-  if (keys['s'] || keys['arrowdown']) dy += 1;
-  const len = Math.hypot(dx, dy);
-  if (len > 1) { dx /= len; dy /= len; }
-  return { dx, dy };
+  // 青鬼風の4方向移動: 十字キー優先、PCは最後に押した方向。斜めにはならない
+  let dir = dpad.dir;
+  if (!dir) {
+    for (let i = keyDirStack.length - 1; i >= 0; i--) {
+      const d = keyDirStack[i];
+      if (Object.keys(KEY_DIR).some((k) => KEY_DIR[k] === d && keys[k])) { dir = d; break; }
+    }
+  }
+  if (dir) myDir = dir;
+  return dir ? { ...DIR_VEC[dir] } : { dx: 0, dy: 0 };
 }
 const WEAPON_RANGE = { bare: 90, knife: 100, axe: 110, rifle: 720, rifle2: 720,
   rifle3: 720, rifle4: 720, shotgun: 380 };
@@ -1635,7 +1752,11 @@ function tintedSprite(name, color, alpha) {
 // 細かい描き込みは一度だけオフスクリーンに描き、毎フレームは drawImage だけにする
 const PX_CACHE = {};
 function pxSprite(key, w, h, painter) {
-  if (PX_CACHE[key]) return PX_CACHE[key];
+  if (PX_CACHE[key]) {
+    const hit = PX_CACHE[key];
+    delete PX_CACHE[key]; PX_CACHE[key] = hit; // LRU: 最近使ったものを後ろへ
+    return hit;
+  }
   const c = document.createElement('canvas');
   c.width = Math.max(2, Math.round(w)); c.height = Math.max(2, Math.round(h));
   const g = c.getContext('2d');
@@ -1651,6 +1772,8 @@ function pxSprite(key, w, h, painter) {
   };
   painter(g, r, px, disc);
   PX_CACHE[key] = c;
+  const keys = Object.keys(PX_CACHE);
+  if (keys.length > 180) for (const k of keys.slice(0, keys.length - 180)) delete PX_CACHE[k];
   return c;
 }
 
@@ -1746,8 +1869,12 @@ function footRect(x, y, w, h, near, passable) {
 function drawPlayer(p, x, y, t) {
   const bob = Math.abs(Math.sin(p.walk)) * 3 * (p._blend != null ? p._blend : (p.moving ? 1 : 0));
   const aim = p.aim;
-  const back = Math.sin(aim) < -0.55, front = Math.sin(aim) > 0.55;
-  const flip = Math.cos(aim) < 0;
+  // 向きは上下左右の4方向（自プレイヤーは入力方向、他者はサーバーのdir）
+  const pdir = (p.id === myId ? myDir : p.dir)
+    || (Math.sin(aim) < -0.55 ? 'up' : Math.sin(aim) > 0.55 ? 'down'
+      : Math.cos(aim) < 0 ? 'left' : 'right');
+  const back = pdir === 'up', front = pdir === 'down';
+  const flip = pdir === 'left';
   shadow(x, y + 24, 18);
   let name;
   if (back) name = (p.moving && Math.sin(p.walk) > 0) ? 'playerBack2' : 'playerBack';
@@ -2517,16 +2644,10 @@ function draw() {
   const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight;
   const dpr = Number(canvas.dataset.dpr) || 1;
   const zoom = Math.max(0.6, Math.min(1.25, cssH / 760));
-  // 自プレイヤーは予測位置、カメラは滑らかに追従（急な揺れをなくす）
+  // 自プレイヤーは予測位置。カメラは青鬼風に直線追従（整数ピクセルに丸めてカクカク、揺れない）
   const myPos = updatePrediction(p, dt);
   const camTargetX = myPos.x - cssW / zoom / 2, camTargetY = myPos.y - cssH / zoom / 2;
-  if (!camSmooth || Math.hypot(camTargetX - camSmooth.x, camTargetY - camSmooth.y) > 320) {
-    camSmooth = { x: camTargetX, y: camTargetY };
-  } else {
-    const ck = 1 - Math.exp(-dt * 12);
-    camSmooth.x += (camTargetX - camSmooth.x) * ck;
-    camSmooth.y += (camTargetY - camSmooth.y) * ck;
-  }
+  camSmooth = { x: Math.round(camTargetX), y: Math.round(camTargetY) };
   const camX = camSmooth.x, camY = camSmooth.y;
   textQueue.length = 0;
   viewInfo = { camX, camY, zoom, cssW, cssH };
@@ -2780,16 +2901,23 @@ if (new URLSearchParams(location.search).get('test') === '1') {
     recordSnapshot, bufferPos, renderView, updatePrediction, collideClient, moveClient, aimInfo, lineBlockedClient,
     setWorldState: (w, s, id) => { world = w; state = s; myId = id;
       snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null; },
-    setStick: (dx, dy) => { stick.dx = dx; stick.dy = dy; },
-    queueText, flushText, drawCar, draw, pxIconUrl, armorIconUrl, stickDirFromOffset, currentMove,
+    setDpad: (dir) => { dpadSetDir(dir); },
+    queueText, flushText, drawCar, draw, pxIconUrl, armorIconUrl, dpadDirFromOffset, currentMove,
     drawZombie, drawSkeleton, drawBoss, drawMerchant, drawBuilding, drawResource, drawStructure,
     drawDecor, drawBaseCore, drawDrop, bossSprite, merchantSprite, buildingSprite, carSprite,
     getTextQueue: () => textQueue,
     textCanvas,
     setViewInfo: (v) => { viewInfo = v; },
     getPred: () => pred,
-    stickStartAt, stickMoveAt, stickEnd, contextAction, updateContextButton, footRect, footEllipse, nearMe,
-    getStick: () => ({ ...stick }),
+    dpadStartAt, dpadMoveAt, dpadEnd, contextAction, updateContextButton, footRect, footEllipse, nearMe,
+    getDpad: () => ({ ...dpad }),
+    setKeyDir: (dir) => { keyDirStack = dir ? [dir] : [];
+      for (const k of Object.keys(KEY_DIR)) keys[k] = KEY_DIR[k] === dir; },
+    pushKeyDir: (dir) => { keyDirStack = keyDirStack.filter((d) => d !== dir);
+      keyDirStack.push(dir);
+      for (const k of Object.keys(KEY_DIR)) if (KEY_DIR[k] === dir) keys[k] = true; },
+    releaseKeyDir: (dir) => { keyDirStack = keyDirStack.filter((d) => d !== dir);
+      for (const k of Object.keys(KEY_DIR)) if (KEY_DIR[k] === dir) keys[k] = false; },
     isAttackHeld: () => attackHeld,
     getLastSent: () => lastSentMsg, useSlot,
     setPred: (v) => { pred = v; }, setMouse: (v) => { mouse = { ...mouse, ...v }; },
