@@ -307,72 +307,122 @@ function renderView(key, cur, now, dt, isPlayer) {
   return { ...cur, x: rs.x, y: rs.y, walk: rs.walk, aim: rs.aim,
     moving: rs.blend > 0.12, _blend: rs.blend };
 }
-// 自プレイヤーの衝突（サーバーと同じ判定をクライアントでも行い、めり込みを防ぐ）
-function collideClient(ent) {
-  const r = 18;
-  ent.x = Math.max(r, Math.min(world.w - r, ent.x));
-  ent.y = Math.max(r, Math.min(world.h - r, ent.y));
-  for (const c of [{ x: world.plaza.x, y: world.plaza.y, r: 95 }, { x: world.base.x, y: world.base.y, r: 46 }]) {
-    const d = Math.hypot(ent.x - c.x, ent.y - c.y);
-    if (d < c.r + r && d > 0.01) {
-      ent.x = c.x + ((ent.x - c.x) / d) * (c.r + r);
-      ent.y = c.y + ((ent.y - c.y) / d) * (c.r + r);
-    }
-  }
+// 自プレイヤーの衝突（サーバーと同じ判定・同じ数値をクライアントでも行い、めり込みと押し戻しを防ぐ）
+const PLAYER_RADIUS = 15;
+const DOOR_HALF = 42;
+function clientSolids(ent) {
   const solids = [];
-  // 木・岩・ベリー・サボテン（倒れた資源は通れる）
   const resDown = new Set((state && state.resDown) || []);
   const RES_SOLID = { tree: [18, 16], rock: [2, 26], berry: [10, 14], cactus: [14, 14] };
   for (const r of world.resources || []) {
     const d = RES_SOLID[r.kind];
     if (!d || resDown.has(r.id)) continue;
-    if (Math.abs(ent.x - r.x) > 90 || Math.abs(ent.y - r.y) > 90) continue;
+    if (Math.abs(ent.x - r.x) > 120 || Math.abs(ent.y - r.y) > 120) continue;
     solids.push({ x: r.x, y: r.y + d[0], cr: d[1] });
   }
   for (const c of world.cars || []) {
-    if (Math.abs(ent.x - c.x) > 130 || Math.abs(ent.y - c.y) > 130) continue;
+    if (Math.abs(ent.x - c.x) > 170 || Math.abs(ent.y - c.y) > 170) continue;
     solids.push({ x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 });
   }
   const DECOR_SOLID = { pillar: [14, 20], lamp: [16, 12], cactusDecor: [14, 12] };
   for (const d of world.decor || []) {
     const sd = DECOR_SOLID[d.kind];
-    if (!sd || Math.abs(ent.x - d.x) > 80 || Math.abs(ent.y - d.y) > 80) continue;
+    if (!sd || Math.abs(ent.x - d.x) > 110 || Math.abs(ent.y - d.y) > 110) continue;
     solids.push({ x: d.x, y: d.y + sd[0], cr: sd[1] });
   }
-  // 商人の屋台と両脇の作業台・チェスト
   solids.push({ x: world.merchant.x, y: world.merchant.y + 6, hw: 84, hh: 24 });
   solids.push({ x: world.merchant.x - 122, y: world.merchant.y + 14, hw: 26, hh: 16 });
   solids.push({ x: world.merchant.x + 122, y: world.merchant.y + 14, hw: 26, hh: 16 });
   for (const b of world.buildings) {
-    if (Math.abs(ent.x - b.x) > b.w / 2 + 60 || Math.abs(ent.y - b.y) > b.h / 2 + 60) continue;
-    const t = 9, segW = (b.w / 2 - 28) / 2;
+    if (Math.abs(ent.x - b.x) > b.w / 2 + 90 || Math.abs(ent.y - b.y) > b.h / 2 + 90) continue;
+    const t = 9, segW = (b.w / 2 - DOOR_HALF) / 2;
     solids.push({ x: b.x, y: b.y - b.h / 2, hw: b.w / 2, hh: t });
     solids.push({ x: b.x - b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
     solids.push({ x: b.x + b.w / 2, y: b.y, hw: t, hh: b.h / 2 });
-    solids.push({ x: b.x - 28 - segW, y: b.y + b.h / 2, hw: segW, hh: t });
-    solids.push({ x: b.x + 28 + segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    solids.push({ x: b.x - DOOR_HALF - segW, y: b.y + b.h / 2, hw: segW, hh: t });
+    solids.push({ x: b.x + DOOR_HALF + segW, y: b.y + b.h / 2, hw: segW, hh: t });
     for (const pr of b.props || []) solids.push({ x: pr.x, y: pr.y, hw: pr.w / 2, hh: pr.h / 2 });
   }
   for (const st of (state && state.structures) || []) {
     if (st.kind === 'campfire' || st.kind === 'gate') continue;
     solids.push({ x: st.x, y: st.y, hw: st.w / 2, hh: st.h / 2 });
   }
-  for (const sd of solids) {
-    const dx = ent.x - sd.x, dy = ent.y - sd.y;
-    if (sd.cr) {
-      const d = Math.hypot(dx, dy);
-      if (d < sd.cr + r && d > 0.01) {
-        ent.x = sd.x + (dx / d) * (sd.cr + r);
-        ent.y = sd.y + (dy / d) * (sd.cr + r);
-      }
-      continue;
-    }
-    if (Math.abs(dx) < sd.hw + r && Math.abs(dy) < sd.hh + r) {
-      const pushX = sd.hw + r - Math.abs(dx), pushY = sd.hh + r - Math.abs(dy);
-      if (pushX < pushY) ent.x = sd.x + Math.sign(dx || 1) * (sd.hw + r);
-      else ent.y = sd.y + Math.sign(dy || 1) * (sd.hh + r);
-    }
+  return solids;
+}
+function resolveCircleClient(ent, r, cx, cy, cr) {
+  const dx = ent.x - cx, dy = ent.y - cy;
+  const d2 = dx * dx + dy * dy, rr = cr + r;
+  if (d2 >= rr * rr) return false;
+  const d = Math.sqrt(d2);
+  if (d > 0.01) { ent.x = cx + (dx / d) * rr; ent.y = cy + (dy / d) * rr; }
+  else ent.y = cy + rr;
+  return true;
+}
+function resolveRectClient(ent, r, s, axis, dir) {
+  const cx = Math.max(s.x - s.hw, Math.min(s.x + s.hw, ent.x));
+  const cy = Math.max(s.y - s.hh, Math.min(s.y + s.hh, ent.y));
+  const dx = ent.x - cx, dy = ent.y - cy;
+  const d2 = dx * dx + dy * dy;
+  if (d2 > 0.0001) {
+    if (d2 >= r * r) return false;
+    const d = Math.sqrt(d2);
+    ent.x = cx + (dx / d) * r;
+    ent.y = cy + (dy / d) * r;
+    return true;
   }
+  if (axis === 'x' && dir) ent.x = s.x - Math.sign(dir) * (s.hw + r);
+  else if (axis === 'y' && dir) ent.y = s.y - Math.sign(dir) * (s.hh + r);
+  else {
+    const pushL = ent.x - (s.x - s.hw - r), pushR = (s.x + s.hw + r) - ent.x;
+    const pushU = ent.y - (s.y - s.hh - r), pushD = (s.y + s.hh + r) - ent.y;
+    const m = Math.min(pushL, pushR, pushU, pushD);
+    if (m === pushL) ent.x = s.x - s.hw - r;
+    else if (m === pushR) ent.x = s.x + s.hw + r;
+    else if (m === pushU) ent.y = s.y - s.hh - r;
+    else ent.y = s.y + s.hh + r;
+  }
+  return true;
+}
+function collideClient(ent, axis = null, dir = 0, solids = null) {
+  const r = PLAYER_RADIUS;
+  ent.x = Math.max(r, Math.min(world.w - r, ent.x));
+  ent.y = Math.max(r, Math.min(world.h - r, ent.y));
+  const list = solids || clientSolids(ent);
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    if (resolveCircleClient(ent, r, world.plaza.x, world.plaza.y, 95)) moved = true;
+    if (resolveCircleClient(ent, r, world.base.x, world.base.y, 46)) moved = true;
+    for (const sd of list) {
+      const dx = ent.x - sd.x, dy = ent.y - sd.y;
+      if (sd.cr) {
+        if (Math.abs(dx) > sd.cr + r || Math.abs(dy) > sd.cr + r) continue;
+        if (resolveCircleClient(ent, r, sd.x, sd.y, sd.cr)) moved = true;
+      } else {
+        if (Math.abs(dx) > sd.hw + r || Math.abs(dy) > sd.hh + r) continue;
+        if (resolveRectClient(ent, r, sd, axis, dir)) moved = true;
+      }
+    }
+    ent.x = Math.max(r, Math.min(world.w - r, ent.x));
+    ent.y = Math.max(r, Math.min(world.h - r, ent.y));
+    if (!moved) break;
+  }
+}
+// 軸分離＋細かい刻みで移動（サーバーの moveEntity と同じ）。壁沿いに滑り、角で引っかからない。
+function moveClient(ent, mx, my) {
+  const solids = clientSolids(ent);
+  const startX = ent.x, startY = ent.y;
+  const steps = Math.max(1, Math.min(8, Math.ceil(Math.max(Math.abs(mx), Math.abs(my)) / 6)));
+  for (let i = 0; i < steps; i++) {
+    if (mx) { ent.x += mx / steps; collideClient(ent, 'x', mx, solids); }
+    if (my) { ent.y += my / steps; collideClient(ent, 'y', my, solids); }
+  }
+  if (!mx && !my) collideClient(ent, null, 0, solids);
+  const actualX = ent.x - startX, actualY = ent.y - startY;
+  return {
+    x: actualX, y: actualY,
+    blockedX: !!mx && Math.abs(actualX) < Math.abs(mx) * 0.35,
+    blockedY: !!my && Math.abs(actualY) < Math.abs(my) * 0.35,
+  };
 }
 // 自プレイヤーの予測移動: 入力で即座に動かし、サーバー位置とは滑らかに補正する
 function updatePrediction(p, dt) {
@@ -388,9 +438,9 @@ function updatePrediction(p, dt) {
   pred.vx += (mv.dx * sp - pred.vx) * k;
   pred.vy += (mv.dy * sp - pred.vy) * k;
   if (inputSpeed < 5 && Math.hypot(pred.vx, pred.vy) < 6) { pred.vx = 0; pred.vy = 0; }
-  pred.x += pred.vx * dt;
-  pred.y += pred.vy * dt;
-  collideClient(pred);
+  const moved = moveClient(pred, pred.vx * dt, pred.vy * dt);
+  if (moved.blockedX) pred.vx = 0; // 壁向きの速度を残さない（張り付いて動けなくなるのを防ぐ）
+  if (moved.blockedY) pred.vy = 0;
   if (inputSpeed >= 5) { // 進んでいる方向を覚えておく（停止時の補正判定用）
     pred.lastDirX = mv.dx / Math.hypot(mv.dx, mv.dy);
     pred.lastDirY = mv.dy / Math.hypot(mv.dx, mv.dy);
@@ -407,16 +457,12 @@ function updatePrediction(p, dt) {
     const back = -(ex * (pred.lastDirX || 0) + ey * (pred.lastDirY || 0)); // サーバーが後ろにいる量
     if (back <= 2 || pred.stopWait > 0.7) {
       const pull = 1 - Math.exp(-dt * (pred.stopWait > 0.7 ? 2.5 : 5));
-      pred.x += ex * pull;
-      pred.y += ey * pull;
-      collideClient(pred);
+      moveClient(pred, ex * pull, ey * pull);
     }
     // back > 2 の間はその場で静止してサーバーの到着を待つ（戻らない）
   } else if (err > 56) {
     const pull = (err - 56) * (1 - Math.exp(-dt * 6));
-    pred.x += (ex / err) * pull;
-    pred.y += (ey / err) * pull;
-    collideClient(pred);
+    moveClient(pred, (ex / err) * pull, (ey / err) * pull);
   }
   return pred;
 }
@@ -1425,46 +1471,94 @@ function currentMove() {
   if (len > 1) { dx /= len; dy /= len; }
   return { dx, dy };
 }
+const WEAPON_RANGE = { bare: 90, knife: 100, axe: 110, rifle: 720, rifle2: 720,
+  rifle3: 720, rifle4: 720, shotgun: 380 };
+function segmentRectHit(x1, y1, x2, y2, s) {
+  const dx = x2 - x1, dy = y2 - y1;
+  let tMin = 0, tMax = 1;
+  for (const [p, d, lo, hi] of [[x1, dx, s.x - s.hw, s.x + s.hw], [y1, dy, s.y - s.hh, s.y + s.hh]]) {
+    if (Math.abs(d) < 0.0001) { if (p < lo || p > hi) return false; continue; }
+    let t1 = (lo - p) / d, t2 = (hi - p) / d;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1); tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+  return tMax > 0.02 && tMin < 0.98;
+}
+// 自動照準で壁の向こうの敵を狙わないための簡易LOS（サーバー判定と概ね一致）
+function lineBlockedClient(x1, y1, x2, y2) {
+  if (!world) return false;
+  for (const b of world.buildings || []) {
+    if (Math.abs(x1 - b.x) > b.w / 2 + 760 || Math.abs(y1 - b.y) > b.h / 2 + 760) continue;
+    const inA = Math.abs(x1 - b.x) < b.w / 2 && Math.abs(y1 - b.y) < b.h / 2;
+    const inB = Math.abs(x2 - b.x) < b.w / 2 && Math.abs(y2 - b.y) < b.h / 2;
+    if (inA && inB) continue;
+    if (segmentRectHit(x1, y1, x2, y2, { x: b.x, y: b.y, hw: b.w / 2, hh: b.h / 2 })) return true;
+  }
+  for (const st of (state && state.structures) || []) {
+    if (st.kind === 'campfire' || st.kind === 'gate' || st.kind === 'spike') continue;
+    if (segmentRectHit(x1, y1, x2, y2, { x: st.x, y: st.y, hw: st.w / 2, hh: st.h / 2 })) return true;
+  }
+  for (const c of world.cars || []) {
+    if (Math.abs(x1 - c.x) > 820 || Math.abs(y1 - c.y) > 820) continue;
+    if (segmentRectHit(x1, y1, x2, y2, { x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 })) return true;
+  }
+  return false;
+}
 function aimInfo(p) {
-  // 攻撃方向を返す。PCはマウス方向、スマホは近くの敵へ自動照準
+  // 攻撃方向を返す。PCはマウス方向、スマホは近くの敵へ自動照準（狙った敵IDも返す）
   const px = (p.id === myId && pred) ? pred.x : p.x;
   const py = (p.id === myId && pred) ? pred.y : p.y;
   const cssW = Number(canvas.dataset.cssW) || 800, cssH = Number(canvas.dataset.cssH) || 450;
   if (mouse.seen && mouse.type === 'mouse') {
+    // カメラの滑らか追従で画面中央と自キャラがずれていても、マウスのワールド位置へ正確に狙う
+    if (viewInfo) {
+      const wx = viewInfo.camX + mouse.x / viewInfo.zoom;
+      const wy = viewInfo.camY + mouse.y / viewInfo.zoom;
+      return { angle: Math.atan2(wy - py, wx - px), mode: 'mouse', sx: mouse.x, sy: mouse.y, target: null };
+    }
     return { angle: Math.atan2(mouse.y - cssH / 2, mouse.x - cssW / 2),
       mode: 'mouse', sx: mouse.x, sy: mouse.y, target: null };
   }
-  // スマホ: 近くの敵へ自動照準し、その敵に照準を合わせる
+  // スマホ: 武器の射程内で、壁に遮られていない一番近い敵へ自動照準
   if (state) {
-    let best = null, bestD = 560;
+    const range = (WEAPON_RANGE[p.weapon] || 120) + 30;
+    let best = null, bestD = range, fallback = null, fallbackD = range;
     for (const e of state.enemies) {
       const rs = renderStates.get('e' + e.id);
       const ex = rs ? rs.x : e.x, ey = rs ? rs.y : e.y;
       const d = Math.hypot(ex - px, ey - py);
-      if (d < bestD) { best = { ...e, x: ex, y: ey }; bestD = d; }
+      if (d < fallbackD) { fallback = { ...e, x: ex, y: ey }; fallbackD = d; }
+      if (d < bestD && !lineBlockedClient(px, py, ex, ey)) {
+        best = { ...e, x: ex, y: ey }; bestD = d;
+      }
     }
-    if (best) return { angle: Math.atan2(best.y - py, best.x - px),
-      mode: 'enemy', target: best };
+    const target = best || fallback;
+    if (target) return { angle: Math.atan2(target.y - py, target.x - px),
+      mode: 'enemy', target };
   }
   const mv = currentMove();
   const angle = Math.hypot(mv.dx, mv.dy) > 0.1 ? Math.atan2(mv.dy, mv.dx) : (p.aim || 0);
   return { angle, mode: 'dir', target: null };
 }
 function currentAim(p) { return aimInfo(p).angle; }
-function sendInput() {
+function sendInput(info) {
   const p = me(); if (!p) return;
   const mv = currentMove();
+  const aim = info || aimInfo(p);
   send({ t: 'input', dx: +mv.dx.toFixed(2), dy: +mv.dy.toFixed(2),
-    aim: +currentAim(p).toFixed(3), dash: !!(keys['shift']) });
+    aim: +aim.angle.toFixed(3), dash: !!(keys['shift']),
+    targetId: aim.target ? aim.target.id : null });
 }
 function doAttack() {
   const p = me(); if (!p || p.dead) return;
-  sendInput(); // 攻撃前に最新の向き・入力をサーバーへ伝える
+  const info = aimInfo(p);
+  sendInput(info); // 攻撃前に最新の向き・狙った敵をサーバーへ伝える
   if (buildKind) {
     send({ t: 'build', kind: buildKind, vertical: buildVertical });
     return;
   }
-  send({ t: 'attack' });
+  send({ t: 'attack', targetId: info.target ? info.target.id : null });
   lastAttackSent = performance.now();
 }
 
@@ -1938,13 +2032,13 @@ function buildingSprite(b, interior) {
       r(x - 6, y - 8, b.w + 12, 16, '#4e3b2a'); r(x - 6, y - 8, b.w + 12, 4, '#6e543c');
       r(x - 8, y, 16, b.h, '#4e3b2a'); r(x - 8, y, 4, b.h, '#6e543c');
       r(x + b.w - 8, y, 16, b.h, '#4e3b2a'); r(x + b.w + 4, y, 4, b.h, '#3a2c1e');
-      r(x - 6, y + b.h - 8, b.w / 2 - 22, 16, '#4e3b2a');
-      r(x + b.w / 2 + 28, y + b.h - 8, b.w / 2 - 22, 16, '#4e3b2a');
-      // 扉口（幅56・通れる）は明るい床と矢印で分かるように
-      r(x + b.w / 2 - 28, y + b.h - 10, 56, 20, 'rgba(255,224,130,.4)');
+      r(x - 6, y + b.h - 8, b.w / 2 - 36, 16, '#4e3b2a');
+      r(x + b.w / 2 + 42, y + b.h - 8, b.w / 2 - 36, 16, '#4e3b2a');
+      // 扉口（幅84・通れる）は明るい床と矢印で分かるように
+      r(x + b.w / 2 - 42, y + b.h - 10, 84, 20, 'rgba(255,224,130,.4)');
       r(x + b.w / 2 - 3, y + b.h - 2, 6, 10, '#ffe082');
-      r(x + b.w / 2 - 34, y + b.h + 6, 68, 10, '#7a756f'); // 玄関ステップ
-      r(x + b.w / 2 - 34, y + b.h + 6, 68, 3, '#9a958f');
+      r(x + b.w / 2 - 46, y + b.h + 6, 92, 10, '#7a756f'); // 玄関ステップ
+      r(x + b.w / 2 - 46, y + b.h + 6, 92, 3, '#9a958f');
       return;
     }
     // 外観: レンガ壁＋瓦屋根の廃墟
@@ -2007,20 +2101,20 @@ function buildingSprite(b, interior) {
       r(wx + 9, wy, 2, 18, bio.trim); r(wx, wy + 8, 20, 2, bio.trim); // 桟
       if (i === 1) { r(wx - 2, wy + 4, 24, 5, '#7a5a3c'); r(wx - 2, wy + 12, 24, 5, '#6e4a2c'); } // 板打ち
     }
-    // 扉口（南中央・幅56で開いていて通れることが分かる）
-    const dx = x + b.w / 2 - 26, dy = y + b.h - 52;
-    r(dx - 7, dy - 9, 66, 61, '#3e2f22'); r(dx - 7, dy - 9, 66, 6, '#5d4630'); // 枠
-    r(dx, dy, 52, 52, '#17110c'); // 開いた扉口（中は暗い）
-    r(dx + 4, dy + 6, 44, 8, 'rgba(255,224,130,.22)'); // 中の明かり
-    r(dx + 8, dy + 40, 36, 12, 'rgba(255,224,130,.30)');
+    // 扉口（南中央・幅84で開いていて通れることが分かる）
+    const dx = x + b.w / 2 - 38, dy = y + b.h - 52;
+    r(dx - 7, dy - 9, 90, 61, '#3e2f22'); r(dx - 7, dy - 9, 90, 6, '#5d4630'); // 枠
+    r(dx, dy, 76, 52, '#17110c'); // 開いた扉口（中は暗い）
+    r(dx + 4, dy + 6, 68, 8, 'rgba(255,224,130,.22)'); // 中の明かり
+    r(dx + 10, dy + 40, 56, 12, 'rgba(255,224,130,.30)');
     // 開いた扉（左に寄せて斜めに）
     g.save(); g.translate(dx + 2, dy + 4); g.rotate(0.5);
     r(-4, 0, 26, 48, bio.door); r(-4, 0, 26, 5, 'rgba(255,255,255,.16)');
     for (let i = 1; i < 3; i++) r(-4 + i * 8, 0, 2, 48, 'rgba(0,0,0,.28)');
     disc(16, 26, 4, '#e6c34a'); g.restore();
-    r(x + b.w / 2 - 34, y + b.h + 2, 68, 10, '#7a756f'); // 玄関ステップ
-    r(x + b.w / 2 - 34, y + b.h + 2, 68, 3, '#9a958f');
-    r(x + b.w / 2 - 28, y + b.h + 12, 56, 8, 'rgba(255,224,130,.35)'); // 入口の明るい道
+    r(x + b.w / 2 - 46, y + b.h + 2, 92, 10, '#7a756f'); // 玄関ステップ
+    r(x + b.w / 2 - 46, y + b.h + 2, 92, 3, '#9a958f');
+    r(x + b.w / 2 - 42, y + b.h + 12, 84, 8, 'rgba(255,224,130,.35)'); // 入口の明るい道
     // 瓦礫
     for (let i = 0; i < 7; i++) {
       const gx = x + 8 + hash(seed + i * 13) * (b.w - 24);
@@ -2043,9 +2137,9 @@ function drawBuilding(b, searched, lootTakenSet) {
     ctx.lineWidth = near ? 3 : 2;
     ctx.strokeRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
     if (near) { // 扉口（南中央・通れる）
-      rect(b.x - 28, b.y + b.h / 2 - 4, 56, 30, 'rgba(140,230,140,.30)');
+      rect(b.x - 42, b.y + b.h / 2 - 4, 84, 30, 'rgba(140,230,140,.30)');
       ctx.strokeStyle = 'rgba(140,230,140,.9)'; ctx.setLineDash([7, 6]);
-      ctx.strokeRect(b.x - 28, b.y + b.h / 2 - 4, 56, 30);
+      ctx.strokeRect(b.x - 42, b.y + b.h / 2 - 4, 84, 30);
       ctx.setLineDash([]);
     }
   }
@@ -2562,7 +2656,7 @@ function draw() {
     if (fx.type === 'shot') {
       ctx.strokeStyle = `rgba(255,235,150,${Math.max(0, 0.9 - age * 4)})`;
       ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(fx.x, fx.y - 8); ctx.lineTo(fx.x2, fx.y2 - 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(fx.x, fx.y - 18); ctx.lineTo(fx.x2, fx.y2 - 18); ctx.stroke();
     } else if (fx.type === 'swing') {
       ctx.strokeStyle = `rgba(255,255,255,${Math.max(0, 0.75 - age * 3)})`;
       ctx.lineWidth = 5;
@@ -2683,7 +2777,7 @@ if (new URLSearchParams(location.search).get('test') === '1') {
   window.__csWorld = () => world;
   window.__csState = () => state;
   window.__csDebug = {
-    recordSnapshot, bufferPos, renderView, updatePrediction, collideClient,
+    recordSnapshot, bufferPos, renderView, updatePrediction, collideClient, moveClient, aimInfo, lineBlockedClient,
     setWorldState: (w, s, id) => { world = w; state = s; myId = id;
       snapBuffer = []; renderStates = new Map(); pred = null; camSmooth = null; },
     setStick: (dx, dy) => { stick.dx = dx; stick.dy = dy; },
@@ -2698,6 +2792,6 @@ if (new URLSearchParams(location.search).get('test') === '1') {
     getStick: () => ({ ...stick }),
     isAttackHeld: () => attackHeld,
     getLastSent: () => lastSentMsg, useSlot,
-    setPred: (v) => { pred = v; },
+    setPred: (v) => { pred = v; }, setMouse: (v) => { mouse = { ...mouse, ...v }; },
   };
 }
