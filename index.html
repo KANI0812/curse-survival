@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>カースサバイバル</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="rotateWrap">
+  <!-- ロビー -->
+  <div id="lobby">
+    <h1>ゾンビ<span>サバイバル</span></h1>
+    <p class="sub">廃墟の街で物資を集め、拠点を守り、7日目の夜の大群を生き延びよう</p>
+    <p class="sub2">横画面推奨 ・ 別々のスマホ/PCで最大4人オンライン協力</p>
+    <button id="rotateBtnLobby" class="rotateBtn">⟳ 横画面にする</button>
+    <p id="rotateHint" class="hint hidden">スマホを横に持ってね（名前の入力は縦のままでOK）</p>
+    <label class="nameLabel">名前
+      <input id="nameInput" type="text" maxlength="12" placeholder="プレイヤー" autocomplete="off">
+    </label>
+    <div class="lobbyCards">
+      <div class="card">
+        <h2>部屋を作る</h2>
+        <p>部屋コードが発行されます。友達にコードを伝えて、同じURLを開いてもらってね。</p>
+        <button id="createBtn" class="bigBtn">部屋を作って始める</button>
+        <button id="soloBtn" class="subBtn">1人で始める</button>
+      </div>
+      <div class="card">
+        <h2>部屋に入る</h2>
+        <p>友達から聞いた部屋コードを入れてね。</p>
+        <input id="codeInput" type="text" maxlength="5" placeholder="部屋コード" autocomplete="off" autocapitalize="characters">
+        <button id="joinBtn" class="bigBtn">参加する</button>
+      </div>
+    </div>
+    <p id="lobbyError" class="error"></p>
+    <p class="controlsHelp">PC: WASD/矢印 移動 ・ クリック/Space 攻撃 ・ E 調べる ・ 1〜7 切替 ・ F 使う ・ Tab/B 鞄 ・ C 建築 ・ R 縦横切替<br>
+    スマホ: 左スティック移動 ・ 右ボタンで攻撃/調べる/鞄</p>
+  </div>
+
+  <!-- ゲーム -->
+  <div id="game" class="hidden">
+    <canvas id="canvas"></canvas>
+
+    <div id="hudTop">
+      <div id="dayInfo">1日目 昼</div>
+      <div id="roomInfo"></div>
+      <button id="rotateBtnGame" class="smallBtn">⟳ 横画面</button>
+    </div>
+    <canvas id="minimap" width="168" height="112"></canvas>
+
+    <div id="bars">
+      <div class="barRow"><span class="barLabel">HP</span><div class="bar"><div id="hpBar" class="barFill hp"></div></div><span id="hpNum" class="barNum"></span></div>
+      <div class="barRow"><span class="barLabel">🍖</span><div class="bar"><div id="hungerBar" class="barFill hunger"></div></div></div>
+      <div class="barRow"><span class="barLabel">💧</span><div class="bar"><div id="thirstBar" class="barFill thirst"></div></div></div>
+      <div class="barRow"><span class="barLabel">拠点</span><div class="bar"><div id="baseBar" class="barFill base"></div></div><span id="baseNum" class="barNum"></span></div>
+    </div>
+
+    <div id="eventLog"></div>
+    <div id="toast"></div>
+    <div id="banner" class="hidden"></div>
+
+    <div id="hotbarWrap">
+      <div id="selectedName">ナイフ（攻撃力10）</div>
+      <div id="hotbar"></div>
+    </div>
+
+    <div id="stickBase"><div id="stickKnob"></div></div>
+    <div id="touchBtns">
+      <button id="btnBag" class="touchBtn small">鞄</button>
+      <button id="btnBuild" class="touchBtn small">建</button>
+      <button id="btnInteract" class="touchBtn">調べる</button>
+      <button id="btnAttack" class="touchBtn big">攻撃</button>
+    </div>
+
+    <!-- 鞄パネル -->
+    <div id="bagPanel" class="panel hidden">
+      <h3>鞄</h3>
+      <div id="bagList"></div>
+      <h3>建築（素材を消費）</h3>
+      <div id="buildList"></div>
+      <p class="panelHint">建築を選ぶと照準方向に設置。縦横は「⟳縦横」ボタンかRキー。</p>
+      <button id="buildRotateBtn" class="subBtn">⟳ 縦横切替</button>
+      <button class="closePanel subBtn">閉じる</button>
+    </div>
+
+    <!-- 商人パネル -->
+    <div id="merchantPanel" class="panel hidden">
+      <h3>商人</h3>
+      <p id="merchantFood"></p>
+      <div id="tradeList"></div>
+      <button class="closePanel subBtn">閉じる</button>
+    </div>
+
+    <div id="gameOver" class="hidden">
+      <h2 id="gameOverTitle">ゲームオーバー</h2>
+      <p id="gameOverText"></p>
+      <button id="restartBtn" class="bigBtn">もう一度始める</button>
+    </div>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

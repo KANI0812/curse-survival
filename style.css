@@ -1,0 +1,120 @@
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #10160f; color: #eee;
+  font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif; touch-action: none; }
+.hidden { display: none !important; }
+
+/* 90度回転モード: 縦画面の中で横画面表示にする */
+#rotateWrap { position: fixed; inset: 0; width: 100vw; height: 100dvh; overflow: hidden; background: #10160f; }
+#rotateWrap.rotated {
+  width: 100dvh; height: 100vw;
+  left: 50%; top: 50%; right: auto; bottom: auto;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+
+/* ---- ロビー ---- */
+#lobby { position: absolute; inset: 0; overflow-y: auto; text-align: center;
+  padding: 28px 16px 90px; background: radial-gradient(ellipse at 50% 30%, #22331f 0%, #10160f 70%); }
+#lobby h1 { font-size: clamp(34px, 7vw, 58px); letter-spacing: 2px; color: #e8e4d8; }
+#lobby h1 span { color: #8bc34a; }
+.sub { margin-top: 10px; color: #cfd8c3; font-size: clamp(13px, 2.6vw, 17px); }
+.sub2 { margin-top: 6px; color: #e6c34a; font-size: clamp(12px, 2.4vw, 15px); }
+.rotateBtn { margin-top: 16px; background: #e6c34a; color: #222; border: none; border-radius: 999px;
+  padding: 12px 34px; font-size: 18px; font-weight: bold; cursor: pointer; }
+.hint { margin-top: 8px; color: #b9c7a8; font-size: 13px; }
+.nameLabel { display: block; margin: 18px auto 4px; color: #cfd8c3; font-size: 14px; }
+.nameLabel input, #codeInput { display: block; margin: 6px auto; width: min(300px, 80vw);
+  padding: 12px; font-size: 18px; text-align: center; border-radius: 10px;
+  border: 1px solid #4a5a42; background: #1c261a; color: #fff; }
+#codeInput { text-transform: uppercase; letter-spacing: 4px; }
+.lobbyCards { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 16px; }
+.card { background: rgba(28,38,26,.9); border: 1px solid #3c4c36; border-radius: 16px;
+  padding: 18px; width: min(330px, 92vw); }
+.card h2 { font-size: 20px; margin-bottom: 8px; }
+.card p { color: #b9c7a8; font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
+.bigBtn { display: block; width: 100%; margin-top: 8px; background: #7cb342; color: #fff; border: none;
+  border-radius: 12px; padding: 14px; font-size: 17px; font-weight: bold; cursor: pointer; }
+.bigBtn:active { background: #689f38; }
+.subBtn { display: block; width: 100%; margin-top: 8px; background: #33402e; color: #e8e4d8;
+  border: 1px solid #4a5a42; border-radius: 12px; padding: 11px; font-size: 15px; cursor: pointer; }
+.error { color: #ff8a80; margin-top: 12px; min-height: 20px; font-size: 14px; }
+.controlsHelp { margin-top: 16px; color: #8fa382; font-size: 12px; line-height: 1.8; }
+
+/* ---- ゲーム ---- */
+#game { position: absolute; inset: 0; overflow: hidden; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+#hudTop { position: absolute; top: calc(8px + env(safe-area-inset-top)); left: 12px;
+  display: flex; gap: 10px; align-items: center; z-index: 5; }
+#dayInfo { background: rgba(0,0,0,.55); padding: 6px 14px; border-radius: 999px; font-weight: bold; font-size: 15px; }
+#roomInfo { background: rgba(0,0,0,.55); padding: 6px 12px; border-radius: 999px; font-size: 13px; color: #ffe082; }
+.smallBtn { background: rgba(0,0,0,.55); color: #fff; border: 1px solid #5a6a52; border-radius: 999px;
+  padding: 6px 12px; font-size: 13px; cursor: pointer; }
+#minimap { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 12px; z-index: 5;
+  background: rgba(10,16,10,.72); border: 1px solid #4a5a42; border-radius: 10px; }
+
+#bars { position: absolute; left: 12px; top: calc(52px + env(safe-area-inset-top)); z-index: 5; width: 190px; }
+.barRow { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+.barLabel { width: 34px; font-size: 12px; text-align: right; text-shadow: 0 1px 2px #000; }
+.bar { flex: 1; height: 13px; background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.35); border-radius: 7px; overflow: hidden; }
+.barFill { height: 100%; width: 100%; transition: width .2s; }
+.barFill.hp { background: #e53935; } .barFill.hunger { background: #fb8c00; }
+.barFill.thirst { background: #29b6f6; } .barFill.base { background: #ab47bc; }
+.barNum { font-size: 12px; min-width: 52px; text-shadow: 0 1px 2px #000; }
+
+#eventLog { position: absolute; left: 12px; top: calc(150px + env(safe-area-inset-top)); z-index: 4;
+  font-size: 13px; line-height: 1.7; text-shadow: 0 1px 3px #000; pointer-events: none; max-width: 60vw; }
+#toast { position: absolute; left: 50%; bottom: 150px; transform: translateX(-50%); z-index: 6;
+  background: rgba(0,0,0,.7); padding: 8px 18px; border-radius: 999px; font-size: 15px;
+  opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap; }
+#banner { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); z-index: 6;
+  font-size: clamp(20px, 4.5vw, 34px); font-weight: bold; text-align: center;
+  text-shadow: 0 2px 8px #000; pointer-events: none; width: 92%; }
+
+/* ホットバー: 画面下のバーに隠れないよう十分上に置く */
+#hotbarWrap { position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: calc(26px + env(safe-area-inset-bottom)); z-index: 5; text-align: center; }
+#selectedName { display: inline-block; background: rgba(0,0,0,.65); padding: 4px 16px;
+  border-radius: 999px; font-size: 14px; margin-bottom: 6px; }
+#hotbar { display: flex; gap: 6px; justify-content: center; }
+.slot { width: 56px; height: 56px; background: rgba(20,26,18,.82); border: 2px solid #4a5a42;
+  border-radius: 10px; position: relative; cursor: pointer; color: #eee; }
+.slot.selected { border-color: #e6c34a; background: rgba(60,52,20,.9); }
+.slot .icon { font-size: 24px; line-height: 34px; }
+.slot .sname { font-size: 10px; line-height: 1.1; }
+.slot .count { position: absolute; right: 4px; top: 2px; font-size: 12px; font-weight: bold; color: #ffe082; }
+.slot.empty { opacity: .45; }
+
+/* タッチ操作 */
+#stickBase { position: absolute; left: 26px; bottom: calc(96px + env(safe-area-inset-bottom));
+  width: 128px; height: 128px; border-radius: 50%; background: rgba(255,255,255,.08);
+  border: 2px solid rgba(255,255,255,.25); z-index: 5; }
+#stickKnob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; border-radius: 50%;
+  background: rgba(255,255,255,.35); transform: translate(-50%,-50%); }
+#touchBtns { position: absolute; right: 20px; bottom: calc(96px + env(safe-area-inset-bottom));
+  z-index: 5; display: grid; grid-template-columns: auto auto; gap: 10px; align-items: end; }
+.touchBtn { width: 76px; height: 76px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3);
+  background: rgba(40,52,36,.75); color: #fff; font-size: 15px; font-weight: bold; cursor: pointer; }
+.touchBtn.big { width: 96px; height: 96px; background: rgba(140,60,40,.8); font-size: 18px; }
+.touchBtn.small { width: 58px; height: 58px; font-size: 14px; }
+.touchBtn:active { filter: brightness(1.4); }
+@media (hover: hover) and (pointer: fine) {
+  #stickBase { opacity: .35; }
+}
+
+/* パネル */
+.panel { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 10;
+  background: rgba(24,32,22,.97); border: 1px solid #4a5a42; border-radius: 16px;
+  padding: 18px; width: min(380px, 94vw); max-height: 86%; overflow-y: auto; }
+.panel h3 { margin: 8px 0; font-size: 17px; }
+.panelHint { color: #b9c7a8; font-size: 12px; margin: 8px 0; line-height: 1.6; }
+.bagRow, .tradeRow, .buildRow { display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 4px; border-bottom: 1px solid #33402e; font-size: 15px; }
+.bagRow button, .tradeRow button, .buildRow button { background: #7cb342; color: #fff; border: none;
+  border-radius: 8px; padding: 7px 14px; font-size: 14px; cursor: pointer; }
+.tradeRow button:disabled, .buildRow button:disabled { background: #4a5548; color: #9aa894; cursor: default; }
+
+#gameOver { position: absolute; inset: 0; z-index: 20; background: rgba(10,8,8,.78);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 20px; }
+#gameOver h2 { font-size: clamp(30px, 7vw, 48px); color: #ef9a9a; }
+#gameOver p { color: #e8e4d8; }
+#gameOver .bigBtn { width: min(320px, 86vw); }
