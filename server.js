@@ -15,13 +15,28 @@ const PUBLIC_DIR = __dirname;
 const PUBLIC_FILES = new Set(['/index.html', '/style.css', '/app.js']);
 
 // ---- ゲーム定数 ----
-const WORLD = { w: 5200, h: 3800 };
-const BASE_POS = { x: 760, y: 1500 };
-const MERCHANT_POS = { x: 920, y: 1360 };
-const PLAZA = { x: 4450, y: 1900, r: 650 };
-const DAY_LEN = Number(process.env.DAY_SECONDS) || 240;
-const NIGHT_LEN = Number(process.env.NIGHT_SECONDS) || 75;
-const PLAYER_SPEED = 185;
+// マップ: 中央の街 + 北・西・南の街（各5200x3800、十字配置）
+const TOWN_W = 5200, TOWN_H = 3800;
+const WORLD = { w: TOWN_W * 3, h: TOWN_H * 3 };
+const REGIONS = {
+  center: { key: 'center', name: '中央の街', ox: TOWN_W, oy: TOWN_H, mult: 1 },
+  north:  { key: 'north',  name: '北の街',   ox: TOWN_W, oy: 0,        mult: 2 },
+  west:   { key: 'west',   name: '西の街',   ox: 0,      oy: TOWN_H,   mult: 3 },
+  south:  { key: 'south',  name: '南の街',   ox: TOWN_W, oy: TOWN_H*2, mult: 4 },
+};
+const REGION_CAP = 8; // 北・西・南それぞれのゾンビ上限（中央とは別枠）
+const BASE_POS = { x: TOWN_W + 760, y: TOWN_H + 1500 };
+const MERCHANT_POS = { x: TOWN_W + 920, y: TOWN_H + 1360 };
+const PLAZA = { x: TOWN_W + 4450, y: TOWN_H + 1900, r: 650 };
+function regionAt(x, y) {
+  for (const r of Object.values(REGIONS)) {
+    if (x >= r.ox && x < r.ox + TOWN_W && y >= r.oy && y < r.oy + TOWN_H) return r;
+  }
+  return null;
+}
+const DAY_LEN = Number(process.env.DAY_SECONDS) || 360; // 昼6分
+const NIGHT_LEN = Number(process.env.NIGHT_SECONDS) || 120; // 夜2分
+const PLAYER_SPEED = 143;
 const PLAYER_MAX_HP = 100;
 const BASE_MAX_HP = 1400;
 const TICK_MS = 50;          // シミュレーション 20Hz
@@ -29,12 +44,54 @@ const SNAPSHOT_MS = 100;     // 状態送信 10Hz
 const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#ecf0f1', '#fd79a8'];
 const WEAPONS = {
   bare:  { dmg: 5,  range: 62,  arc: 1.9, cd: 0.38 },
-  knife: { dmg: 10, range: 70,  arc: 1.9, cd: 0.34 },
-  axe:   { dmg: 18, range: 78,  arc: 2.0, cd: 0.5 },
-  rifle: { dmg: 30, range: 720, arc: 0,   cd: 0.78 }, // 通常ゾンビ(HP60)をちょうど2発
+  knife: { dmg: 10, range: 70,  arc: 1.9, cd: 0.34, dur: 120 },
+  axe:   { dmg: 18, range: 78,  arc: 2.0, cd: 0.5, dur: 150 },
+  rifle: { dmg: 30, range: 720, arc: 0,   cd: 0.78, dur: 200 }, // 通常ゾンビ(HP60)をちょうど2発
+  rifle2: { dmg: 60,  range: 720, arc: 0, cd: 0.78, dur: 220 }, // 北ゾンビのドロップ（攻撃力2倍）
+  rifle3: { dmg: 90,  range: 720, arc: 0, cd: 0.78, dur: 260 }, // 西ゾンビのドロップ（3倍）
+  rifle4: { dmg: 120, range: 720, arc: 0, cd: 0.78, dur: 300 }, // 南ゾンビのドロップ（4倍）
+  shotgun: { dmg: 60, range: 380, arc: 0.36, cd: 1.1, pellets: 6, dur: 120 }, // 南ゾンビ低確率。散弾6発x10
 };
+const WEAPON_NAMES = { knife: 'ナイフ', axe: '斧', rifle: 'ライフル', rifle2: 'ライフル×2',
+  rifle3: 'ライフル×3', rifle4: 'ライフル×4', shotgun: 'ショットガン' };
+
+// ---- 防具（帽子・服・靴 各9種類） ----
+// 北の街=弱い3種類ずつ、西の街=中間3種類ずつ、南の街=一番いい3種類ずつ。
+// 中央の街（拠点のある街）には出ない。建物内ルートで低確率（約5%）スポーン。
+const ARMOR_SLOTS = ['hat', 'clothes', 'shoes'];
+const ARMOR_SLOT_NAMES = { hat: '帽子', clothes: '服', shoes: '靴' };
+const ARMOR_TABLE = {
+  north: { // 雪国の防寒具
+    hat:     [['毛糸の帽子', 1, '#b5524a', '#e8dcc8'], ['耳あて付き帽子', 1, '#7a4a3a', '#d8c8b0'], ['雪国のフード', 2, '#4a6a8a', '#ffffff']],
+    clothes: [['厚手のセーター', 1, '#a03a3a', '#e8dcc8'], ['防寒コート', 2, '#5a6a7a', '#d8e4ee'], ['毛皮のコート', 2, '#8a6a4a', '#f0e6d4']],
+    shoes:   [['長靴', 1, '#4a5a4a', '#2b2b2b'], ['雪道ブーツ', 1, '#6a4a32', '#d8c8b0'], ['毛皮ブーツ', 1, '#8a6a4a', '#f0e6d4']],
+  },
+  west: { // 森林の村の革・布
+    hat:     [['布の帽子', 2, '#7a8a4a', '#e8e0c0'], ['革の帽子', 2, '#8a5a34', '#5d3d22'], ['森のフード', 3, '#3d6a34', '#c8e0a8']],
+    clothes: [['布の服', 2, '#9a8a5a', '#6a5a3a'], ['革のベスト', 3, '#8a5a34', '#5d3d22'], ['丈夫な革服', 3, '#6a4a2a', '#a8c888']],
+    shoes:   [['布の靴', 1, '#9a8a6a', '#6a5a3a'], ['革の靴', 2, '#8a5a34', '#5d3d22'], ['森歩きのブーツ', 2, '#5d4a2a', '#8ab86a']],
+  },
+  south: { // 砂漠の高性能装備（一番いい）
+    hat:     [['砂よけターバン', 3, '#e0c088', '#b5524a'], ['砂漠のフード', 3, '#d8a85a', '#8a5a2a'], ['黄金のターバン', 4, '#e6c34a', '#a03a3a']],
+    clothes: [['砂漠のローブ', 3, '#e8d8a8', '#b58a4a'], ['強化ローブ', 4, '#d8b878', '#8a5a2a'], ['太陽の鎧', 5, '#e6b84a', '#a03a3a']],
+    shoes:   [['砂漠ブーツ', 2, '#c8a468', '#8a5a2a'], ['強化ブーツ', 2, '#b58a4a', '#6a4a22'], ['太陽のブーツ', 3, '#e6b84a', '#a03a3a']],
+  },
+};
+const ARMOR_DUR_BY_RANK = [100, 110, 120, 130, 140, 150, 160, 180, 200]; // 弱い順（被弾回数）
+const ARMOR = {};
+['north', 'west', 'south'].forEach((region, regionIdx) => {
+  for (const slot of ARMOR_SLOTS) {
+    ARMOR_TABLE[region][slot].forEach(([name, def, color, trim], tier) => {
+      const key = `${slot}_${region}${tier + 1}`;
+      ARMOR[key] = { key, slot, region, tier: tier + 1, name, def, color, trim,
+        maxDur: ARMOR_DUR_BY_RANK[regionIdx * 3 + tier] };
+    });
+  }
+});
+const ARMOR_LOOT_RATE = 0.05; // 北・西・南の建物で防具が出る確率（約5%）
 const BUILD_COST = {
   wall:     { wood: 4, stone: 0, hp: 220 },
+  stonewall:{ wood: 0, stone: 3, hp: 500 }, // 石の壁: 木の壁より丈夫
   gate:     { wood: 5, stone: 0, hp: 180 },
   spike:    { wood: 3, stone: 1, hp: 120 },
   turret:   { wood: 6, stone: 6, hp: 200 },
@@ -61,74 +118,139 @@ const angDiff = (a, b) => {
 let nextId = 1;
 const uid = () => nextId++;
 
+// 建物の室内ルート抽選: 0〜2種類（重複なし）。ライフルは約4%の低確率。
+// 防具は北・西・南の街の建物だけに約5%で出る（その街の3種類×3部位から1つ）。中央の街には出ない。
+function rollBuildingLoot(building, rnd) {
+  const rand = rnd || Math.random;
+  const kinds = [['food',0.29],['drink',0.24],['ammo',0.23],['medkit',0.10],['rifle',0.04],['axe',0.10]];
+  const roll = rand();
+  let count = roll < 0.25 ? 0 : roll < 0.70 ? 1 : 2; // 空25% / 1種類45% / 2種類30%
+  let armorKey = null;
+  if (building.region && building.region !== 'center' && rand() < ARMOR_LOOT_RATE) {
+    const candidates = Object.values(ARMOR).filter((a) => a.region === building.region);
+    armorKey = candidates[Math.floor(rand() * candidates.length)].key;
+    if (count === 0) count = 1;
+  }
+  const pool = kinds.slice();
+  const loot = [];
+  for (let i = 0; i < count; i++) {
+    let kind;
+    if (armorKey && i === 0) {
+      kind = armorKey;
+    } else {
+      const total = pool.reduce((a, [, w]) => a + w, 0);
+      let r = rand() * total, idx = 0;
+      kind = pool[0][0];
+      for (let j = 0; j < pool.length; j++) { r -= pool[j][1]; if (r <= 0) { kind = pool[j][0]; idx = j; break; } }
+      pool.splice(idx, 1); // 同じ種類を2枠にしない
+    }
+    const amount = kind === 'food' ? 1 + Math.floor(rand() * 3)
+      : kind === 'drink' ? 1 + Math.floor(rand() * 2)
+      : kind === 'ammo' ? 3 + Math.floor(rand() * 4) : 1;
+    loot.push({ id: uid(), kind, amount,
+      x: building.x + (rand() - 0.5) * (building.w - 110),
+      y: building.y + (rand() - 0.5) * (building.h - 110), taken: false });
+  }
+  building.loot = loot;
+  return loot;
+}
+// 物資は2日に一度（3日目・5日目…の朝）全建物で再抽選。拾い残しは置き換わる。
+function regenerateBuildingLoot(room) {
+  for (const b of room.world.buildings) rollBuildingLoot(b);
+  pushEvent(room, '📦 建物の物資が補充された（2日に一度ランダム）');
+  for (const p of room.players.values()) sendWorld(room, p);
+}
+
 // ---- ワールド生成（部屋ごと） ----
 function generateWorld(seed) {
   const rnd = mulberry32(seed);
-  const buildings = [], cars = [], resources = [], decor = [];
+  const buildings = [], cars = [], resources = [], decor = [], roads = [];
   const roadsY = [850, 1900, 2950], roadsX = [1400, 2400, 3400];
-  const onRoad = (x, y, m) =>
-    roadsY.some((ry) => Math.abs(y - ry) < 95 + m) || roadsX.some((rx) => Math.abs(x - rx) < 95 + m);
-  const nearBase = (x, y, r) => Math.hypot(x - BASE_POS.x, y - BASE_POS.y) < r;
-  const inPlaza = (x, y, m) => Math.hypot(x - PLAZA.x, y - PLAZA.y) < PLAZA.r + m;
-
-  let guard = 0;
-  while (buildings.length < 22 && guard++ < 3000) {
-    const w = 230 + rnd() * 150, h = 190 + rnd() * 120;
-    const x = 280 + rnd() * 3300, y = 260 + rnd() * 3280;
-    if (onRoad(x, y, 60) || nearBase(x, y, 430) || inPlaza(x, y, 120)) continue;
-    if (buildings.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + 70 && Math.abs(b.y - y) < (b.h + h) / 2 + 70)) continue;
-    const building = { id: uid(), kind: 'building', x, y, w, h, seed: Math.floor(rnd() * 1e9), searched: false, loot: [], props: [] };
-    // 室内ルート: 約25%は空の建物。残りは1〜3個を床に置く
-    if (rnd() >= 0.25) {
-      const lootKinds = [['food',0.26],['drink',0.22],['ammo',0.22],['medkit',0.10],['rifle',0.10],['axe',0.10]];
-      const count = 1 + Math.floor(rnd() * 3);
-      for (let i = 0; i < count; i++) {
-        let roll = rnd(), acc = 0, kind = 'food';
-        for (const [k, prob] of lootKinds) { acc += prob; if (roll < acc) { kind = k; break; } }
-        const amount = kind === 'ammo' ? 6 + Math.floor(rnd() * 9)
-          : kind === 'food' ? 1 + Math.floor(rnd() * 2) : 1;
-        building.loot.push({ id: uid(), kind, amount,
-          x: x + (rnd() - 0.5) * (w - 110), y: y + (rnd() - 0.5) * (h - 110), taken: false });
+  for (const region of Object.values(REGIONS)) {
+    const { ox, oy } = region;
+    const onRoad = (x, y, m) =>
+      roadsY.some((ry) => Math.abs(y - ry) < 95 + m) || roadsX.some((rx) => Math.abs(x - rx) < 95 + m);
+    const nearBase = (x, y, r) => region.key === 'center' &&
+      Math.hypot(ox + x - BASE_POS.x, oy + y - BASE_POS.y) < r;
+    const inPlaza = (x, y, m) => region.key === 'center' &&
+      Math.hypot(ox + x - PLAZA.x, oy + y - PLAZA.y) < PLAZA.r + m;
+    const nearTownCenter = (x, y, r) => region.key !== 'center' &&
+      Math.hypot(x - TOWN_W / 2, y - TOWN_H / 2) < r;
+    for (const ry of roadsY) roads.push({ x: ox, y: oy + ry - 78, w: TOWN_W, h: 156 });
+    for (const rx of roadsX) roads.push({ x: ox + rx - 78, y: oy, w: 156, h: TOWN_H });
+    let guard = 0, made = 0;
+    while (made < 22 && guard++ < 3000) {
+      const w = 230 + rnd() * 150, h = 190 + rnd() * 120;
+      const lx = 280 + rnd() * 3300, ly = 260 + rnd() * 3280;
+      if (onRoad(lx, ly, 60) || nearBase(lx, ly, 430) || inPlaza(lx, ly, 120) || nearTownCenter(lx, ly, 320)) continue;
+      const x = ox + lx, y = oy + ly;
+      if (buildings.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + 70 && Math.abs(b.y - y) < (b.h + h) / 2 + 70)) continue;
+      const building = { id: uid(), kind: 'building', x, y, w, h, region: region.key,
+        seed: Math.floor(rnd() * 1e9), searched: false, loot: [], props: [] };
+      rollBuildingLoot(building, rnd); // 0〜2種類
+      const propKinds = ['shelf','table','bed','crate','sofa'];
+      const propCount = 3 + Math.floor(rnd() * 2);
+      for (let i = 0; i < propCount * 4 && building.props.length < propCount; i++) {
+        const pw = 54 + rnd() * 42, ph = 30 + rnd() * 24;
+        const px = x + (rnd() - 0.5) * (w - pw - 70);
+        const py = y + (rnd() - 0.5) * (h - ph - 70);
+        if (Math.abs(px - x) < 70 && py > y + h / 2 - 110) continue;
+        if (building.loot.some((l) => Math.hypot(l.x - px, l.y - py) < 62)) continue;
+        building.props.push({ kind: propKinds[Math.floor(rnd() * propKinds.length)], x: px, y: py, w: pw, h: ph, seed: Math.floor(rnd() * 1e9) });
       }
+      buildings.push(building); made++;
     }
-    // 室内の家具（棚・机・ベッド等）。扉前は空ける
-    const propKinds = ['shelf','table','bed','crate','sofa'];
-    const propCount = 3 + Math.floor(rnd() * 2);
-    for (let i = 0; i < propCount * 4 && building.props.length < propCount; i++) {
-      const pw = 54 + rnd() * 42, ph = 30 + rnd() * 24;
-      const px = x + (rnd() - 0.5) * (w - pw - 70);
-      const py = y + (rnd() - 0.5) * (h - ph - 70);
-      if (Math.abs(px - x) < 70 && py > y + h / 2 - 110) continue;
-      if (building.loot.some((l) => Math.hypot(l.x - px, l.y - py) < 62)) continue;
-      building.props.push({ kind: propKinds[Math.floor(rnd() * propKinds.length)], x: px, y: py, w: pw, h: ph, seed: Math.floor(rnd() * 1e9) });
-    }
-    buildings.push(building);
-  }
-  guard = 0;
-  while (cars.length < 26 && guard++ < 2000) {
-    const horizontal = rnd() < 0.6;
-    let x, y;
-    if (horizontal) { x = 300 + rnd() * 3400; y = roadsY[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); }
-    else { x = roadsX[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); y = 300 + rnd() * 3200; }
-    if (nearBase(x, y, 260) || inPlaza(x, y, 40)) continue;
-    if (cars.some((c) => Math.hypot(c.x - x, c.y - y) < 150)) continue;
-    cars.push({ id: uid(), kind: 'car', x, y, w: horizontal ? 96 : 52, h: horizontal ? 52 : 96,
-      rot: horizontal ? 0 : Math.PI / 2, color: ['#7a4a3a', '#4a5a6a', '#6a6a4a', '#5a3a4a', '#8a8a8a'][Math.floor(rnd() * 5)],
-      seed: Math.floor(rnd() * 1e9), searched: false });
-  }
-  const addRes = (kind, n, hp) => {
-    let g = 0, made = 0;
-    while (made < n && g++ < 3000) {
-      const x = 160 + rnd() * 3850, y = 160 + rnd() * 3480;
-      if (onRoad(x, y, 10) || nearBase(x, y, 200) || inPlaza(x, y, 30)) continue;
-      if (buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 40 && Math.abs(b.y - y) < b.h / 2 + 40)) continue;
-      resources.push({ id: uid(), kind, x, y, hp, maxHp: hp, seed: Math.floor(rnd() * 1e9), respawn: 0 });
+    guard = 0; made = 0;
+    while (made < 26 && guard++ < 2000) {
+      const horizontal = rnd() < 0.6;
+      let lx, ly;
+      if (horizontal) { lx = 300 + rnd() * 3400; ly = roadsY[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); }
+      else { lx = roadsX[Math.floor(rnd() * 3)] + (rnd() * 70 - 35); ly = 300 + rnd() * 3200; }
+      if (nearBase(lx, ly, 260) || inPlaza(lx, ly, 40)) continue;
+      const x = ox + lx, y = oy + ly;
+      if (cars.some((c) => Math.hypot(c.x - x, c.y - y) < 150)) continue;
+      cars.push({ id: uid(), kind: 'car', x, y, w: horizontal ? 96 : 52, h: horizontal ? 52 : 96,
+        rot: horizontal ? 0 : Math.PI / 2, color: ['#7a4a3a', '#4a5a6a', '#6a6a4a', '#5a3a4a', '#8a8a8a'][Math.floor(rnd() * 5)],
+        seed: Math.floor(rnd() * 1e9), searched: false });
       made++;
     }
-  };
-  addRes('tree', 64, 40);
-  addRes('rock', 30, 50);
-  addRes('berry', 24, 10);
+    const addRes = (kind, n, hp) => {
+      let g = 0, m2 = 0;
+      while (m2 < n && g++ < 3000) {
+        const lx = 160 + rnd() * 3850, ly = 160 + rnd() * 3480;
+        if (onRoad(lx, ly, 10) || nearBase(lx, ly, 200) || inPlaza(lx, ly, 30)) continue;
+        const x = ox + lx, y = oy + ly;
+        if (buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 40 && Math.abs(b.y - y) < b.h / 2 + 40)) continue;
+        resources.push({ id: uid(), kind, x, y, hp, maxHp: hp, seed: Math.floor(rnd() * 1e9), respawn: 0 });
+        m2++;
+      }
+    };
+    // 地域ごとの植生: 北=雪国(木少なめ) 西=森林(木とベリー多め) 南=砂漠(サボテン)
+    if (region.key === 'west') { addRes('tree', 120, 40); addRes('rock', 18, 50); addRes('berry', 38, 10); }
+    else if (region.key === 'north') { addRes('tree', 44, 40); addRes('rock', 36, 50); addRes('berry', 14, 10); }
+    else if (region.key === 'south') { addRes('tree', 16, 40); addRes('rock', 40, 50); addRes('cactus', 34, 10); }
+    else { addRes('tree', 64, 40); addRes('rock', 30, 50); addRes('berry', 24, 10); }
+    // 地域の小物
+    const decorKind = { north: 'snow', west: 'bush', south: 'cactusDecor' }[region.key];
+    if (decorKind) {
+      for (let i = 0; i < 40; i++) {
+        decor.push({ kind: decorKind, x: ox + 150 + rnd() * (TOWN_W - 300),
+          y: oy + 150 + rnd() * (TOWN_H - 300), seed: Math.floor(rnd() * 1e9) });
+      }
+    }
+    if (region.key !== 'center') {
+      // 街の中心の目印（石柱と緑の炎の街灯）
+      const cx = ox + TOWN_W / 2, cy = oy + TOWN_H / 2;
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        decor.push({ kind: 'pillar', x: cx + Math.cos(a) * 240, y: cy + Math.sin(a) * 240, seed: i });
+        decor.push({ kind: 'lamp', x: cx + Math.cos(a + 0.52) * 170, y: cy + Math.sin(a + 0.52) * 170, seed: i });
+      }
+    }
+  }
+  // 街同士をつなぐ道（北-中央-南の縦道、西-中央の横道）
+  roads.push({ x: TOWN_W + 2400 - 78, y: 0, w: 156, h: WORLD.h });
+  roads.push({ x: 0, y: TOWN_H + 1900 - 78, w: TOWN_W * 2, h: 156 });
   // 広場の装飾
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
@@ -139,7 +261,8 @@ function generateWorld(seed) {
     const a = rnd() * Math.PI * 2, r = 180 + rnd() * 430;
     decor.push({ kind: rnd() < 0.5 ? 'bones' : 'poison', x: PLAZA.x + Math.cos(a) * r, y: PLAZA.y + Math.sin(a) * r, seed: Math.floor(rnd() * 1e9) });
   }
-  return { buildings, cars, resources, decor, roadsX, roadsY };
+  const towns = Object.values(REGIONS).map((r) => ({ key: r.key, name: r.name, ox: r.ox, oy: r.oy, w: TOWN_W, h: TOWN_H, mult: r.mult }));
+  return { buildings, cars, resources, decor, roads, towns };
 }
 
 // ---- 部屋 ----
@@ -153,17 +276,158 @@ function makeRoomCode() {
 }
 
 function newPlayer(name, colorIdx) {
-  return {
+  const p = {
     id: uid(), name: String(name || 'プレイヤー').slice(0, 12) || 'プレイヤー',
     color: COLORS[colorIdx % COLORS.length],
     x: BASE_POS.x + (Math.random() * 120 - 60), y: BASE_POS.y + 130 + Math.random() * 60,
     vx: 0, vy: 0, aim: 0, facing: 1, walkPhase: 0, moving: false,
     hp: PLAYER_MAX_HP, hunger: 100, thirst: 100, dead: false, respawnTimer: 0,
     input: { dx: 0, dy: 0, aim: 0, dash: false },
-    weapon: 'knife', attackCd: 0, hurtCd: 0,
-    inv: { knife: true, axe: false, rifle: false, ammo: 0, food: 0, drink: 0, medkit: 0, wood: 0, stone: 0, berry: 0 },
+    weapon: 'knife', weaponId: null, attackCd: 0, hurtCd: 0,
+    hotbar: ['knife', null, null, null, null], selectedSlot: 0,
+    clientId: null, connected: true,
+    inv: { knife: false, axe: false, rifle: false, rifle2: false, rifle3: false, rifle4: false, shotgun: false, ammo: 0, food: 0, drink: 0, medkit: 0, wood: 0, stone: 0, berry: 0 },
+    gear: {}, // 耐久力のある装備の個体: { itemKey: [{id, dur}, ...] }（武器・防具）
+    equipped: { hat: null, clothes: null, shoes: null }, // {key, id} 装備中の防具
     ws: null,
   };
+  p.weaponId = addGear(p, 'knife').id; // 初期ナイフ（耐久力120）
+  return p;
+}
+
+// ---- 耐久力のある装備（武器・防具）の個体管理 ----
+const DURABLE_WEAPONS = Object.keys(WEAPONS).filter((k) => k !== 'bare');
+function maxDurOf(key) {
+  if (WEAPONS[key] && WEAPONS[key].dur) return WEAPONS[key].dur;
+  if (ARMOR[key]) return ARMOR[key].maxDur;
+  return 0;
+}
+function gearName(key) { return WEAPON_NAMES[key] || (ARMOR[key] && ARMOR[key].name) || key; }
+function gearInstances(p, key) { return p.gear[key] || []; }
+function bestInstance(p, key) {
+  return gearInstances(p, key).reduce((best, inst) => (!best || inst.dur > best.dur ? inst : best), null);
+}
+function syncInv(p) {
+  for (const w of DURABLE_WEAPONS) p.inv[w] = gearInstances(p, w).length > 0;
+  for (const key of Object.keys(ARMOR)) p.inv[key] = gearInstances(p, key).length;
+}
+function addGear(p, key) {
+  // 新品の個体を追加する。重複取得でも既存個体の耐久力は回復しない。
+  const inst = { id: uid(), dur: maxDurOf(key) };
+  if (!p.gear[key]) p.gear[key] = [];
+  p.gear[key].push(inst);
+  syncInv(p);
+  return inst;
+}
+function totalDefense(p) {
+  let total = 0;
+  for (const slot of ARMOR_SLOTS) {
+    const eq = p.equipped[slot];
+    if (eq && ARMOR[eq.key]) total += ARMOR[eq.key].def;
+  }
+  return total;
+}
+function equippedArmorInfo(p) {
+  const info = {};
+  for (const slot of ARMOR_SLOTS) {
+    const eq = p.equipped[slot];
+    const inst = eq ? gearInstances(p, eq.key).find((i) => i.id === eq.id) : null;
+    const def = eq ? ARMOR[eq.key] : null;
+    info[slot] = (eq && inst && def)
+      ? { key: eq.key, id: eq.id, name: def.name, def: def.def, dur: inst.dur,
+          maxDur: def.maxDur, color: def.color, trim: def.trim }
+      : null;
+  }
+  return info;
+}
+function equipArmor(p, key) {
+  const def = ARMOR[key];
+  if (!def) return false;
+  const inst = bestInstance(p, key);
+  if (!inst) return false;
+  p.equipped[def.slot] = { key, id: inst.id };
+  return true;
+}
+function breakGear(room, p, key, inst) {
+  p.gear[key] = gearInstances(p, key).filter((i) => i.id !== inst.id);
+  for (const slot of ARMOR_SLOTS) {
+    if (p.equipped[slot] && p.equipped[slot].id === inst.id) p.equipped[slot] = null;
+  }
+  if (p.weaponId === inst.id) {
+    const next = bestInstance(p, key);
+    if (next) p.weaponId = next.id; // 予備があればそちらに持ち替える
+    else {
+      p.weapon = 'bare'; p.weaponId = null;
+      p.hotbar = p.hotbar.map((k) => (k === key ? null : k));
+    }
+  }
+  syncInv(p);
+  pushFx(room, { type: 'msg', to: p.id, text: `💥 ${gearName(key)}が壊れた！` });
+}
+function wearGear(room, p, key, inst, amount = 1) {
+  if (!inst) return;
+  inst.dur -= amount;
+  if (inst.dur <= 0) breakGear(room, p, key, inst);
+}
+// プレイヤーへのダメージ: 合計防御力の分だけ軽減（最低1ダメージ）。
+// 装備中の防具は被弾ごとに耐久力が1減り、0で壊れる。
+function damagePlayer(room, p, rawDmg) {
+  const taken = Math.max(1, rawDmg - totalDefense(p));
+  p.hp -= taken;
+  p.hurtCd = 0.25;
+  pushFx(room, { type: 'hurt', to: p.id });
+  const worn = ARMOR_SLOTS.map((slot) => p.equipped[slot]).filter(Boolean);
+  for (const eq of worn) {
+    const inst = gearInstances(p, eq.key).find((i) => i.id === eq.id);
+    if (inst) wearGear(room, p, eq.key, inst, 1);
+  }
+  return taken;
+}
+
+
+// ---- 手持ちスロット（5マス・自由セット） ----
+const HOTBAR_SIZE = 5;
+const SETTABLE_ITEMS = ['knife', 'axe', 'rifle', 'rifle2', 'rifle3', 'rifle4', 'shotgun',
+  'food', 'drink', 'medkit', 'berry'];
+const HOTBAR_WEAPONS = ['knife', 'axe', 'rifle', 'rifle2', 'rifle3', 'rifle4', 'shotgun'];
+function ownsItem(p, item) {
+  const v = p.inv[item];
+  return typeof v === 'boolean' ? v : v > 0;
+}
+function applySelected(p) {
+  const item = p.selectedSlot >= 0 ? p.hotbar[p.selectedSlot] : null;
+  if (item && HOTBAR_WEAPONS.includes(item) && p.inv[item]) {
+    p.weapon = item;
+    if (!gearInstances(p, item).some((i) => i.id === p.weaponId)) {
+      const inst = bestInstance(p, item);
+      p.weaponId = inst ? inst.id : null;
+    }
+  } else {
+    p.weapon = 'bare';
+    p.weaponId = null;
+  }
+}
+function setHotbarSlot(p, slot, item) {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= HOTBAR_SIZE) return false;
+  if (item !== null) {
+    if (!SETTABLE_ITEMS.includes(item) || !ownsItem(p, item)) return false;
+    // 重複防止: 他のスロットにあれば移動扱いで外す
+    p.hotbar = p.hotbar.map((k, i) => (k === item && i !== slot ? null : k));
+  }
+  p.hotbar[slot] = item;
+  applySelected(p);
+  return true;
+}
+function selectHotbarSlot(p, slot) {
+  if (!Number.isInteger(slot) || slot < -1 || slot >= HOTBAR_SIZE) return false;
+  p.selectedSlot = slot;
+  applySelected(p);
+  return true;
+}
+function autoAssignHotbar(p, item) {
+  if (p.hotbar.includes(item)) return;
+  const empty = p.hotbar.indexOf(null);
+  if (empty >= 0) p.hotbar[empty] = item;
 }
 
 function createRoom() {
@@ -173,11 +437,14 @@ function createRoom() {
     players: new Map(), enemies: [], drops: [], structures: [],
     day: 1, phase: 'day', phaseTime: 0, baseHp: BASE_MAX_HP,
     over: false, victory: false, hordeSpawned: false, spawnTimer: 0,
-    events: [], fx: [], lastSnapshot: 0, bossId: null,
+    events: [], fx: [], lastSnapshot: 0, bossId: null, regionTimer: 0, forceDrop: false,
   };
   room.world = generateWorld(room.seed);
   spawnBoss(room);
   for (let i = 0; i < 3; i++) spawnZombieAtEdge(room); // 1日目は少なめに3体から
+  for (const key of ['north', 'west', 'south']) {
+    for (let i = 0; i < REGION_CAP; i++) spawnRegionalZombie(room, key);
+  }
   rooms.set(code, room);
   return room;
 }
@@ -190,11 +457,16 @@ function resetRoom(room) {
   room.hordeSpawned = false; room.spawnTimer = 0;
   for (const p of room.players.values()) {
     const keepWs = p.ws, keepName = p.name, keepColor = p.color, keepId = p.id;
+    const keepClientId = p.clientId, keepConnected = p.connected;
     Object.assign(p, newPlayer(keepName, 0));
     p.ws = keepWs; p.color = keepColor; p.id = keepId;
+    p.clientId = keepClientId; p.connected = keepConnected;
   }
   spawnBoss(room);
   for (let i = 0; i < 3; i++) spawnZombieAtEdge(room);
+  for (const key of ['north', 'west', 'south']) {
+    for (let i = 0; i < REGION_CAP; i++) spawnRegionalZombie(room, key);
+  }
   pushEvent(room, '新しいゲームが始まった。拠点を守れ！');
   for (const p of room.players.values()) sendWorld(room, p);
 }
@@ -203,17 +475,19 @@ function pushEvent(room, text) { room.events.push(text); if (room.events.length 
 function pushFx(room, fx) { room.fx.push(fx); if (room.fx.length > 40) room.fx.shift(); }
 
 // ---- 敵 ----
-function spawnEnemy(room, kind, x, y) {
+function spawnEnemy(room, kind, x, y, opts = {}) {
   const stats = {
-    zombie:   { hp: 60, speed: 56, dmg: 8, r: 20 },
-    skeleton: { hp: 45, speed: 78, dmg: 10, r: 18 },
-    boss:     { hp: 2600, speed: 40, dmg: 26, r: 52 },
+    zombie:   { hp: 60, speed: 70, dmg: 8, r: 20 }, // 昼70・夜85（プレイヤー143の半分程度）
+    skeleton: { hp: 45, speed: 92, dmg: 10, r: 18 }, // 少し速いがプレイヤーより遅い
+    boss:     { hp: 2600, speed: 48, dmg: 26, r: 52 },
   }[kind];
+  const mult = opts.mult || 1; // 地域ゾンビの強さ倍率（HPと攻撃力。速度は変えない）
   const e = {
-    id: uid(), kind, x, y, hp: stats.hp, maxHp: stats.hp,
-    speed: stats.speed * (0.9 + Math.random() * 0.2), dmg: stats.dmg, r: stats.r,
+    id: uid(), kind, x, y, hp: stats.hp * mult, maxHp: stats.hp * mult,
+    region: opts.region || 'center', mult,
+    speed: stats.speed * (0.95 + Math.random() * 0.1), dmg: stats.dmg * mult, r: stats.r * (1 + (mult - 1) * 0.12),
     aim: 0, walkPhase: Math.random() * 6, attackCd: 0, hurtCd: 0, wanderA: Math.random() * Math.PI * 2, wanderT: 0,
-    swingCd: 0, shockCd: 5, shockTele: 0,
+    swingCd: 0, shockCd: 5, shockTele: 0, chasing: false, targetId: null, horde: false, state: 'wander',
   };
   room.enemies.push(e);
   return e;
@@ -223,34 +497,51 @@ function spawnBoss(room) {
   room.bossId = boss.id;
 }
 function zombieCap(room) {
-  // 1日目5体 → 7日目昼17体・夜20体で頭打ち（抑えめ）
-  const dayCap = Math.min(5 + (room.day - 1) * 2, 17);
-  return room.phase === 'night' ? Math.min(dayCap + 3, 20) : dayCap;
+  // 1日目昼5体を基準に毎日+1（2日目昼6体、3日目昼7体…、昼20体で頭打ち）。
+  // 夜はその日の昼+1体。全体上限で、プレイヤー数では増えない。
+  // 7日目の夜の大群38体は特別イベントで、この式とは別扱い。
+  const dayCap = Math.min(5 + (room.day - 1), 20);
+  return room.phase === 'night' ? dayCap + 1 : dayCap;
 }
 function spawnZombieAtEdge(room) {
-  const players = [...room.players.values()].filter((p) => !p.dead);
-  for (let tries = 0; tries < 12; tries++) {
-    const a = Math.random() * Math.PI * 2;
-    const anchor = players.length && Math.random() < 0.7
-      ? players[Math.floor(Math.random() * players.length)] : BASE_POS;
-    const r = 620 + Math.random() * 320;
-    const x = clamp(anchor.x + Math.cos(a) * r, 60, WORLD.w - 60);
-    const y = clamp(anchor.y + Math.sin(a) * r, 60, WORLD.h - 60);
-    if (players.some((p) => Math.hypot(p.x - x, p.y - y) < 460)) continue;
-    if (room.world.buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 30 && Math.abs(b.y - y) < b.h / 2 + 30)) continue;
+  // マップ内のランダムな場所に湧く。プレイヤー・拠点からは十分離す
+  // （画面外かつ索敵範囲の外）ので、湧いた直後に襲ってくることはない。
+  const players = [...room.players.values()].filter((p) => !p.dead && p.connected);
+  for (let tries = 0; tries < 40; tries++) {
+    const x = REGIONS.center.ox + 120 + Math.random() * (TOWN_W - 240);
+    const y = REGIONS.center.oy + 120 + Math.random() * (TOWN_H - 240);
+    if (players.some((p) => Math.hypot(p.x - x, p.y - y) < 720)) continue;
+    if (Math.hypot(BASE_POS.x - x, BASE_POS.y - y) < 680) continue;
+    if (Math.hypot(PLAZA.x - x, PLAZA.y - y) < PLAZA.r) continue;
+    if (room.world.buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 40 && Math.abs(b.y - y) < b.h / 2 + 40)) continue;
     const kind = room.day >= 2 && Math.random() < 0.22 ? 'skeleton' : 'zombie';
     spawnEnemy(room, kind, x, y);
     return;
   }
+}
+function spawnRegionalZombie(room, regionKey) {
+  // 北・西・南の街専用ゾンビ。自分の街の中だけに湧き、夜でも拠点へは来ない。
+  const region = REGIONS[regionKey];
+  const players = [...room.players.values()].filter((p) => !p.dead && p.connected);
+  for (let tries = 0; tries < 40; tries++) {
+    const x = region.ox + 200 + Math.random() * (TOWN_W - 400);
+    const y = region.oy + 200 + Math.random() * (TOWN_H - 400);
+    if (players.some((p) => Math.hypot(p.x - x, p.y - y) < 560)) continue;
+    if (room.world.buildings.some((b) => Math.abs(b.x - x) < b.w / 2 + 40 && Math.abs(b.y - y) < b.h / 2 + 40)) continue;
+    const kind = room.day >= 2 && Math.random() < 0.22 ? 'skeleton' : 'zombie';
+    return spawnEnemy(room, kind, x, y, { region: regionKey, mult: region.mult });
+  }
+  return null;
 }
 function spawnHorde(room) {
   for (let i = 0; i < 38; i++) {
     const a = (i / 38) * Math.PI * 2 + Math.random() * 0.2;
     const r = 780 + Math.random() * 260;
     const kind = Math.random() < 0.25 ? 'skeleton' : 'zombie';
-    spawnEnemy(room, kind,
+    const e = spawnEnemy(room, kind,
       clamp(BASE_POS.x + Math.cos(a) * r, 60, WORLD.w - 60),
       clamp(BASE_POS.y + Math.sin(a) * r, 60, WORLD.h - 60));
+    e.horde = true; e.state = 'horde';
   }
   pushEvent(room, '⚠ 7日目の夜！ ゾンビの大群が拠点を襲う！');
 }
@@ -323,6 +614,7 @@ function addDrop(room, kind, amount, x, y) {
 }
 function damageEnemy(room, e, dmg, fromPlayer) {
   e.hp -= dmg; e.hurtCd = 0.15;
+  if (fromPlayer && e.kind !== 'boss' && dist(e, fromPlayer) < 460) { e.chasing = true; e.targetId = fromPlayer.id; }
   pushFx(room, { type: 'hit', x: Math.round(e.x), y: Math.round(e.y - 30), dmg: Math.round(dmg) });
   if (e.hp <= 0) {
     e.dead = true;
@@ -332,39 +624,50 @@ function damageEnemy(room, e, dmg, fromPlayer) {
       addDrop(room, 'ammo', 30, e.x, e.y);
       addDrop(room, 'food', 5, e.x, e.y);
     } else {
-      addDrop(room, 'ammo', 2 + Math.floor(Math.random() * 4), e.x, e.y); // 必ず弾薬
-      if (Math.random() < 0.18) addDrop(room, 'food', 1, e.x, e.y);
+      addDrop(room, 'food', 1, e.x, e.y); // ゾンビは食べ物を1個落とす（弾丸は落とさない）
+      if (e.region && e.region !== 'center') {
+        // 強化ライフル8%（北x2/西x3/南x4）、南はショットガン3%
+        if (room.forceDrop || Math.random() < 0.08) addDrop(room, 'rifle' + e.mult, 1, e.x, e.y);
+        if (e.region === 'south' && (room.forceDrop || Math.random() < 0.03)) addDrop(room, 'shotgun', 1, e.x, e.y);
+        room.forceDrop = false;
+      }
       if (Math.random() < 0.12) addDrop(room, 'drink', 1, e.x, e.y);
     }
   }
 }
 function playerAttack(room, p) {
   if (p.dead || room.over || p.attackCd > 0) return;
-  const w = WEAPONS[p.weapon] || WEAPONS.bare;
-  if (p.weapon === 'rifle') {
+  const weaponKey = p.weapon;
+  const w = WEAPONS[weaponKey] || WEAPONS.bare;
+  if (weaponKey.startsWith('rifle') || weaponKey === 'shotgun') {
     if (p.inv.ammo <= 0) { pushFx(room, { type: 'msg', to: p.id, text: '弾薬がない！' }); p.attackCd = 0.3; return; }
     p.inv.ammo--;
   }
   p.attackCd = w.cd;
   const aim = p.input.aim;
   p.aim = aim;
-  pushFx(room, { type: 'swing', x: Math.round(p.x), y: Math.round(p.y), aim: +aim.toFixed(2), weapon: p.weapon, pid: p.id });
+  pushFx(room, { type: 'swing', x: Math.round(p.x), y: Math.round(p.y), aim: +aim.toFixed(2), weapon: weaponKey, pid: p.id });
   let hitSomething = false;
-  if (p.weapon === 'rifle') {
-    // ヒットスキャン: 射線に最も近い敵
-    let best = null, bestT = Infinity;
-    for (const e of room.enemies) {
-      if (e.dead) continue;
-      const dx = e.x - p.x, dy = e.y - p.y;
-      const t = dx * Math.cos(aim) + dy * Math.sin(aim);
-      if (t < 0 || t > w.range) continue;
-      const perp = Math.abs(-dx * Math.sin(aim) + dy * Math.cos(aim));
-      if (perp < e.r + 8 && t < bestT) { best = e; bestT = t; }
+  if (weaponKey.startsWith('rifle') || weaponKey === 'shotgun') {
+    // ヒットスキャン。ショットガンは散弾（6発x10、射程380、広がりあり）
+    const pellets = w.pellets || 1;
+    const pelletDmg = pellets > 1 ? w.dmg / pellets : w.dmg;
+    for (let i = 0; i < pellets; i++) {
+      const a = aim + (pellets > 1 ? (i / (pellets - 1) - 0.5) * w.arc : 0);
+      let best = null, bestT = Infinity;
+      for (const e of room.enemies) {
+        if (e.dead) continue;
+        const dx = e.x - p.x, dy = e.y - p.y;
+        const t = dx * Math.cos(a) + dy * Math.sin(a);
+        if (t < 0 || t > w.range) continue;
+        const perp = Math.abs(-dx * Math.sin(a) + dy * Math.cos(a));
+        if (perp < e.r + 8 && t < bestT) { best = e; bestT = t; }
+      }
+      const endX = p.x + Math.cos(a) * (best ? bestT : w.range);
+      const endY = p.y + Math.sin(a) * (best ? bestT : w.range);
+      pushFx(room, { type: 'shot', x: Math.round(p.x), y: Math.round(p.y), x2: Math.round(endX), y2: Math.round(endY) });
+      if (best) { damageEnemy(room, best, pelletDmg, p); hitSomething = true; }
     }
-    const endX = p.x + Math.cos(aim) * (best ? bestT : w.range);
-    const endY = p.y + Math.sin(aim) * (best ? bestT : w.range);
-    pushFx(room, { type: 'shot', x: Math.round(p.x), y: Math.round(p.y), x2: Math.round(endX), y2: Math.round(endY) });
-    if (best) { damageEnemy(room, best, w.dmg, p); hitSomething = true; }
   } else {
     for (const e of room.enemies) {
       if (e.dead) continue;
@@ -381,24 +684,30 @@ function playerAttack(room, p) {
         if (r.hp <= 0) continue;
         const d = dist(p, r);
         if (d < w.range + 26 && Math.abs(angDiff(Math.atan2(r.y - p.y, r.x - p.x), aim)) < w.arc / 2) {
+          hitSomething = true;
           r.hp -= w.dmg;
           pushFx(room, { type: 'hit', x: Math.round(r.x), y: Math.round(r.y - 30), dmg: Math.round(w.dmg) });
           if (r.hp <= 0) {
             r.respawn = 90;
             if (r.kind === 'tree') { p.inv.wood += 3; pushFx(room, { type: 'msg', to: p.id, text: '木材+3' }); }
             if (r.kind === 'rock') { p.inv.stone += 3; pushFx(room, { type: 'msg', to: p.id, text: '石材+3' }); }
-            if (r.kind === 'berry') { p.inv.berry += 2; pushFx(room, { type: 'msg', to: p.id, text: 'ベリー+2' }); }
+            if (r.kind === 'berry' || r.kind === 'cactus') { p.inv.berry += 2; pushFx(room, { type: 'msg', to: p.id, text: 'ベリー+2' }); }
           }
           break;
         }
       }
     }
   }
+  // 耐久力: 銃は撃つたび、近接武器は当たったとき（敵・資源）に1減る。素手は減らない。
+  if (weaponKey !== 'bare' && (hitSomething || weaponKey.startsWith('rifle') || weaponKey === 'shotgun')) {
+    const inst = gearInstances(p, weaponKey).find((i) => i.id === p.weaponId) || bestInstance(p, weaponKey);
+    if (inst) wearGear(room, p, weaponKey, inst, 1);
+  }
 }
 
-const LOOT_TABLE = [
-  ['nothing', 0.30], ['food', 0.22], ['drink', 0.18], ['ammo', 0.15],
-  ['medkit', 0.07], ['rifle', 0.04], ['axe', 0.04],
+const LOOT_TABLE = [ // 廃車からはライフルは出ない
+  ['nothing', 0.32], ['food', 0.23], ['drink', 0.19], ['ammo', 0.15],
+  ['medkit', 0.07], ['axe', 0.04],
 ];
 function rollLoot(room, p, spot) {
   let roll = Math.random(), acc = 0, got = 'nothing';
@@ -409,8 +718,8 @@ function rollLoot(room, p, spot) {
   if (got === 'drink') p.inv.drink += 1;
   if (got === 'ammo') p.inv.ammo += 6 + Math.floor(Math.random() * 8);
   if (got === 'medkit') p.inv.medkit += 1;
-  if (got === 'rifle') { if (p.inv.rifle) p.inv.ammo += 10; p.inv.rifle = true; }
-  if (got === 'axe') { if (p.inv.axe) p.inv.wood += 4; p.inv.axe = true; }
+  if (got === 'rifle') { addGear(p, 'rifle'); autoAssignHotbar(p, 'rifle'); }
+  if (got === 'axe') { addGear(p, 'axe'); autoAssignHotbar(p, 'axe'); }
   pushFx(room, { type: 'msg', to: p.id, text: label });
 }
 
@@ -446,6 +755,14 @@ function playerUse(room, p, item) {
   else if (item === 'berry' && p.inv.berry > 0) { p.inv.berry--; p.hunger = clamp(p.hunger + 15, 0, 100); p.thirst = clamp(p.thirst + 8, 0, 100); }
 }
 
+function playerCraft(room, p, what) {
+  if (p.dead || room.over) return;
+  if (what === 'foodFromBerry') {
+    if (p.inv.berry < 5) { pushFx(room, { type: 'msg', to: p.id, text: 'ベリーが足りない（5個必要）' }); return; }
+    p.inv.berry -= 5; p.inv.food += 1;
+    pushFx(room, { type: 'msg', to: p.id, text: 'ベリー5個で食べ物を作った！' });
+  }
+}
 function playerTrade(room, p, what) {
   if (p.dead || room.over || dist(p, MERCHANT_POS) > 160) return;
   const trades = { axe: 7, rifle: 10, medkit: 3 };
@@ -453,8 +770,8 @@ function playerTrade(room, p, what) {
   if (!cost) return;
   if (p.inv.food < cost) { pushFx(room, { type: 'msg', to: p.id, text: '食料が足りない' }); return; }
   p.inv.food -= cost;
-  if (what === 'axe') p.inv.axe = true;
-  if (what === 'rifle') { p.inv.rifle = true; p.inv.ammo += 12; }
+  if (what === 'axe') { addGear(p, 'axe'); autoAssignHotbar(p, 'axe'); }
+  if (what === 'rifle') { addGear(p, 'rifle'); p.inv.ammo += 12; autoAssignHotbar(p, 'rifle'); }
   if (what === 'medkit') p.inv.medkit += 1;
   pushFx(room, { type: 'msg', to: p.id, text: '取引した！' });
 }
@@ -501,6 +818,7 @@ function tickRoom(room, dt) {
       room.phase = 'day';
       room.day++;
       pushEvent(room, `☀ ${room.day}日目の朝`);
+      if (room.day >= 3 && room.day % 2 === 1) regenerateBuildingLoot(room);
       if (room.day === 8 && !room.victory) {
         room.victory = true;
         pushEvent(room, '🏆 7日目の夜を生き延びた！ このまま続けられる（ゾンビ強化）');
@@ -512,19 +830,30 @@ function tickRoom(room, dt) {
 
   // ゾンビ補充
   room.spawnTimer -= dt;
-  const aliveZombies = room.enemies.filter((e) => !e.dead && e.kind !== 'boss').length;
+  const aliveZombies = room.enemies.filter((e) => !e.dead && e.kind !== 'boss' && e.region === 'center').length;
   if (room.spawnTimer <= 0) {
-    room.spawnTimer = 3.5;
+    room.spawnTimer = 8; // 補充はゆっくり1体ずつ
     if (aliveZombies < zombieCap(room)) spawnZombieAtEdge(room);
+  }
+
+  // 地域ゾンビ補充（各街8体まで、ゆっくり）
+  room.regionTimer = (room.regionTimer || 0) - dt;
+  if (room.regionTimer <= 0) {
+    room.regionTimer = 6;
+    for (const key of ['north', 'west', 'south']) {
+      const n = room.enemies.filter((e) => !e.dead && e.region === key).length;
+      if (n < REGION_CAP) spawnRegionalZombie(room, key);
+    }
   }
 
   // プレイヤー
   for (const p of room.players.values()) {
+    if (!p.connected) continue; // 切断中は保持のみ（再接続で復帰）
     p.attackCd = Math.max(0, p.attackCd - dt);
     p.hurtCd = Math.max(0, p.hurtCd - dt);
     if (p.dead) {
       p.respawnTimer -= dt;
-      if (p.respawnTimer <= 0 && ![...room.players.values()].every((q) => q.dead)) {
+      if (p.respawnTimer <= 0 && ![...room.players.values()].filter((q) => q.connected).every((q) => q.dead)) {
         p.dead = false; p.hp = PLAYER_MAX_HP; p.hunger = Math.max(p.hunger, 50); p.thirst = Math.max(p.thirst, 50);
         p.x = BASE_POS.x; p.y = BASE_POS.y + 140;
         pushEvent(room, `${p.name} が拠点で復活した`);
@@ -538,7 +867,7 @@ function tickRoom(room, dt) {
       const sp = PLAYER_SPEED * (dash ? 1.45 : 1);
       p.x += (dx / Math.max(1, len)) * sp * dt * Math.min(1, len);
       p.y += (dy / Math.max(1, len)) * sp * dt * Math.min(1, len);
-      p.walkPhase += dt * (dash ? 13 : 10);
+      p.walkPhase += dt * (dash ? 11 : 7.5);
       if (Math.abs(dx) > 0.1) p.facing = dx > 0 ? 1 : -1;
     }
     p.aim = p.input.aim;
@@ -558,9 +887,18 @@ function tickRoom(room, dt) {
       for (const l of b.loot || []) {
         if (l.taken || dist(p, l) >= 44) continue;
         l.taken = true;
-        const label = { food: '食料', drink: '飲み物', ammo: '弾薬', medkit: '回復キット', rifle: 'ライフル', axe: '斧' }[l.kind];
-        if (l.kind === 'rifle') { if (p.inv.rifle) p.inv.ammo += 10; p.inv.rifle = true; }
-        else if (l.kind === 'axe') { if (p.inv.axe) p.inv.wood += 4; p.inv.axe = true; }
+        const label = { food: '食料', drink: '飲み物', ammo: '弾薬', medkit: '回復キット', rifle: 'ライフル', axe: '斧' }[l.kind]
+          || gearName(l.kind);
+        if (l.kind === 'rifle' || l.kind === 'axe') { addGear(p, l.kind); autoAssignHotbar(p, l.kind); }
+        else if (ARMOR[l.kind]) {
+          addGear(p, l.kind);
+          // 装備欄が空いていればそのまま装備する
+          if (!p.equipped[ARMOR[l.kind].slot]) {
+            equipArmor(p, l.kind);
+            pushFx(room, { type: 'msg', to: p.id, text: `${label}（防御力${ARMOR[l.kind].def}）を手に入れて装備した！` });
+            continue;
+          }
+        }
         else p.inv[l.kind] += l.amount;
         pushFx(room, { type: 'msg', to: p.id, text: `${label}を手に入れた！` });
       }
@@ -570,17 +908,20 @@ function tickRoom(room, dt) {
       if (d.taken) continue;
       if (dist(p, d) < 42) {
         d.taken = true;
-        if (d.kind === 'ammo') p.inv.ammo += d.amount;
+        if (['rifle2','rifle3','rifle4','shotgun'].includes(d.kind)) {
+          addGear(p, d.kind); p.inv.ammo += 6; autoAssignHotbar(p, d.kind);
+        }
+        else if (d.kind === 'ammo') p.inv.ammo += d.amount;
         if (d.kind === 'food') p.inv.food += d.amount;
         if (d.kind === 'drink') p.inv.drink += d.amount;
         if (d.kind === 'medkit') p.inv.medkit += d.amount;
-        pushFx(room, { type: 'msg', to: p.id, text: `${{ ammo: '弾薬', food: '食料', drink: '飲み物', medkit: '回復キット' }[d.kind]}+${d.amount}` });
+        pushFx(room, { type: 'msg', to: p.id, text: `${{ ammo: '弾薬', food: '食料', drink: '飲み物', medkit: '回復キット', rifle2: 'ライフル×2', rifle3: 'ライフル×3', rifle4: 'ライフル×4', shotgun: 'ショットガン' }[d.kind]}${['rifle2','rifle3','rifle4','shotgun'].includes(d.kind) ? 'を手に入れた！' : '+' + d.amount}` });
       }
     }
     if (p.hp <= 0) {
       p.hp = 0; p.dead = true; p.respawnTimer = 6;
       pushEvent(room, `${p.name} が倒れた！`);
-      if ([...room.players.values()].every((q) => q.dead)) {
+      if ([...room.players.values()].filter((q) => q.connected).every((q) => q.dead)) {
         room.over = true;
         pushEvent(room, '💀 全員倒れた… ゲームオーバー');
       }
@@ -622,29 +963,80 @@ function tickRoom(room, dt) {
   room.structures = room.structures.filter((s) => s.hp > 0);
 
   // 敵AI
-  const alivePlayers = [...room.players.values()].filter((p) => !p.dead);
+  const alivePlayers = [...room.players.values()].filter((p) => !p.dead && p.connected);
   for (const e of room.enemies) {
     if (e.dead) continue;
     e.attackCd = Math.max(0, e.attackCd - dt);
     e.hurtCd = Math.max(0, e.hurtCd - dt);
     e.swingCd = Math.max(0, (e.swingCd || 0) - dt);
     // ターゲット決定
+    // 昼: 索敵範囲（260px）内のプレイヤーだけ追跡し、範囲外は徘徊。
+    //     420px超離れたら追跡をやめる。建物内のプレイヤーは壁越しに追わない。
+    // 夜: 拠点へ向かう。途中で索敵範囲（320px）内のプレイヤーがいればそちら優先。
+    // 7日目の夜の大群（e.horde）も拠点を襲う。
+    const insideBuilding = (ent) => room.world.buildings.find((b) =>
+      Math.abs(ent.x - b.x) < b.w / 2 && Math.abs(ent.y - b.y) < b.h / 2) || null;
+    const eBuilding = insideBuilding(e);
+    const isRegional = e.region && e.region !== 'center';
+    const home = isRegional ? REGIONS[e.region] : null;
+    const visible = (p) => {
+      const pb = insideBuilding(p);
+      if (pb && pb !== eBuilding) return false; // 建物内プレイヤーは外から索敵しない
+      if (isRegional) {
+        // 自分の街の外のプレイヤーは追わない
+        if (p.x < home.ox - 80 || p.x > home.ox + TOWN_W + 80 ||
+            p.y < home.oy - 80 || p.y > home.oy + TOWN_H + 80) return false;
+      }
+      return true;
+    };
     let target = null, targetD = Infinity;
     for (const p of alivePlayers) {
+      if (!visible(p)) continue;
       const d = dist(e, p);
       if (d < targetD) { target = p; targetD = d; }
     }
-    const aggroRange = e.kind === 'boss' ? 640 : (night ? 620 : 460);
-    const goBase = e.kind !== 'boss' && (night || targetD > aggroRange);
+    const aggroRange = e.kind === 'boss' ? 520 : (night ? 320 : 260);
+    const deaggroRange = 420;
     let tx, ty, attackTarget = null; // attackTarget: {type:'player'|'base'|'struct', ref}
+    let moveSpeed = 0;
+    const baseSpeed = e.speed * (night && e.kind === 'zombie' ? 85 / 70
+      : night && e.kind === 'skeleton' ? 104 / 92 : 1);
     if (e.kind === 'boss') {
-      if (target && targetD < aggroRange) { tx = target.x; ty = target.y; attackTarget = { type: 'player', ref: target }; }
-      else { tx = PLAZA.x; ty = PLAZA.y - 240; }
-    } else if (goBase && (!target || targetD > 300)) {
-      tx = BASE_POS.x; ty = BASE_POS.y; attackTarget = { type: 'base' };
-    } else if (target) {
-      tx = target.x; ty = target.y; attackTarget = { type: 'player', ref: target };
-    } else { tx = e.x; ty = e.y; }
+      if (target && targetD < aggroRange) {
+        tx = target.x; ty = target.y; attackTarget = { type: 'player', ref: target };
+        e.chasing = true; e.state = 'chase'; moveSpeed = baseSpeed;
+      } else {
+        tx = PLAZA.x; ty = PLAZA.y - 240; e.chasing = false; e.state = 'wander';
+        moveSpeed = Math.hypot(tx - e.x, ty - e.y) > 30 ? baseSpeed * 0.6 : 0;
+      }
+    } else {
+      // 追跡の開始/終了（ヒステリシス）
+      if (e.chasing && (!target || targetD > deaggroRange)) { e.chasing = false; e.targetId = null; }
+      if (!e.chasing && target && targetD <= aggroRange) { e.chasing = true; e.targetId = target.id; }
+      if (e.chasing && target) {
+        tx = target.x; ty = target.y; attackTarget = { type: 'player', ref: target };
+        e.state = 'chase'; moveSpeed = baseSpeed;
+      } else if (!isRegional && (night || e.horde)) {
+        // 夜は拠点へ。拠点近くでは壁・門・プレイヤーも攻撃する（下の構造物判定）
+        tx = BASE_POS.x; ty = BASE_POS.y; attackTarget = { type: 'base' };
+        e.state = e.horde ? 'horde' : 'base'; moveSpeed = baseSpeed;
+      } else {
+        // 索敵範囲外: ゆっくり徘徊。地域ゾンビは自分の街の中にとどまる（夜も拠点へ行かない）
+        e.state = 'wander';
+        e.wanderT -= dt;
+        if (e.wanderT <= 0) { e.wanderT = 2.5 + Math.random() * 3; e.wanderA = Math.random() * Math.PI * 2; }
+        tx = e.x + Math.cos(e.wanderA) * 120;
+        ty = e.y + Math.sin(e.wanderA) * 120;
+        moveSpeed = 26;
+        if (isRegional) {
+          const outside = e.x < home.ox + 120 || e.x > home.ox + TOWN_W - 120 ||
+                          e.y < home.oy + 120 || e.y > home.oy + TOWN_H - 120;
+          if (outside) { tx = home.ox + TOWN_W / 2; ty = home.oy + TOWN_H / 2; moveSpeed = baseSpeed; }
+          tx = clamp(tx, home.ox + 100, home.ox + TOWN_W - 100);
+          ty = clamp(ty, home.oy + 100, home.oy + TOWN_H - 100);
+        }
+      }
+    }
 
     const dTarget = Math.hypot(tx - e.x, ty - e.y);
     const stopDist = attackTarget && attackTarget.type === 'base' ? 78 : (e.r + 26);
@@ -666,9 +1058,7 @@ function tickRoom(room, dt) {
       e.attackCd = e.kind === 'boss' ? 1.6 : 0.9;
       const dmg = e.dmg * dmgMul;
       if (attackTarget.type === 'player') {
-        const p = attackTarget.ref;
-        p.hp -= dmg; p.hurtCd = 0.25;
-        pushFx(room, { type: 'hurt', to: p.id });
+        damagePlayer(room, attackTarget.ref, dmg);
       } else if (attackTarget.type === 'base') {
         room.baseHp -= dmg;
         pushFx(room, { type: 'baseHit', x: BASE_POS.x, y: BASE_POS.y });
@@ -691,8 +1081,7 @@ function tickRoom(room, dt) {
           pushFx(room, { type: 'shockwave', x: Math.round(e.x), y: Math.round(e.y), r: 300 });
           for (const p of alivePlayers) {
             if (dist(e, p) < 300 && !segmentBlocked(room, e, p)) {
-              p.hp -= 30; p.hurtCd = 0.3;
-              pushFx(room, { type: 'hurt', to: p.id });
+              damagePlayer(room, p, 30);
             }
           }
           e.shockCd = 7;
@@ -703,15 +1092,14 @@ function tickRoom(room, dt) {
       }
     }
 
-    // 移動
-    if (dTarget > stopDist && !structTarget) {
-      const sp = e.speed * (night && e.kind !== 'boss' ? 1.15 : 1);
+    // 移動（歩行アニメは速度に比例）
+    if (dTarget > stopDist && !structTarget && moveSpeed > 0) {
       const a = Math.atan2(ty - e.y, tx - e.x);
       e.aim = a;
-      e.x += Math.cos(a) * sp * dt;
-      e.y += Math.sin(a) * sp * dt;
-      e.walkPhase += dt * 8;
-    } else if (target) {
+      e.x += Math.cos(a) * moveSpeed * dt;
+      e.y += Math.sin(a) * moveSpeed * dt;
+      e.walkPhase += dt * moveSpeed / 11;
+    } else if (target && e.chasing) {
       e.aim = Math.atan2(target.y - e.y, target.x - e.x);
     }
     collide(room, e, e.r, false);
@@ -729,7 +1117,7 @@ function sendWorld(room, p) {
     world: { w: WORLD.w, h: WORLD.h, base: BASE_POS, merchant: MERCHANT_POS, plaza: PLAZA,
       buildings: room.world.buildings, cars: room.world.cars,
       resources: room.world.resources.map((r) => ({ id: r.id, kind: r.kind, x: Math.round(r.x), y: Math.round(r.y), seed: r.seed })),
-      decor: room.world.decor, roadsX: room.world.roadsX, roadsY: room.world.roadsY },
+      decor: room.world.decor, roads: room.world.roads, towns: room.world.towns },
   });
 }
 function snapshot(room) {
@@ -739,17 +1127,22 @@ function snapshot(room) {
     day: room.day, phase: room.phase, timeLeft: Math.ceil(phaseLen - room.phaseTime),
     phaseLen, baseHp: Math.ceil(room.baseHp), baseMaxHp: BASE_MAX_HP,
     over: room.over, victory: room.victory,
-    players: [...room.players.values()].map((p) => ({
+    players: [...room.players.values()].filter((p) => p.connected).map((p) => ({
       id: p.id, name: p.name, color: p.color,
       x: Math.round(p.x), y: Math.round(p.y), aim: +p.aim.toFixed(2), facing: p.facing,
       walk: +p.walkPhase.toFixed(1), moving: p.moving, dead: p.dead,
       hp: Math.ceil(p.hp), hunger: Math.round(p.hunger), thirst: Math.round(p.thirst),
-      weapon: p.weapon, hurt: p.hurtCd > 0, inv: p.inv,
+      weapon: p.weapon, weaponId: p.weaponId, hurt: p.hurtCd > 0, inv: p.inv,
+      hotbar: p.hotbar, selectedSlot: p.selectedSlot,
+      gear: Object.fromEntries(Object.entries(p.gear).map(([k, list]) =>
+        [k, list.map((i) => ({ id: i.id, dur: i.dur, maxDur: maxDurOf(k) }))])),
+      equippedArmor: equippedArmorInfo(p), totalDef: totalDefense(p),
     })),
     enemies: room.enemies.map((e) => ({
       id: e.id, kind: e.kind, x: Math.round(e.x), y: Math.round(e.y),
       hp: Math.ceil(e.hp), maxHp: e.maxHp, aim: +e.aim.toFixed(2),
       walk: +e.walkPhase.toFixed(1), hurt: e.hurtCd > 0, shockTele: e.shockTele > 0,
+      state: e.state, chasing: !!e.chasing, speed: Math.round(e.speed), region: e.region, mult: e.mult, dmg: Math.round(e.dmg),
     })),
     drops: room.drops.map((d) => ({ id: d.id, kind: d.kind, amount: d.amount, x: Math.round(d.x), y: Math.round(d.y) })),
     structures: room.structures.map((s) => ({ id: s.id, kind: s.kind, x: Math.round(s.x), y: Math.round(s.y),
@@ -757,6 +1150,8 @@ function snapshot(room) {
     searched: room.world.cars.filter((s) => s.searched).map((s) => s.id),
     lootTaken: room.world.buildings.flatMap((b) => (b.loot || []).filter((l) => l.taken).map((l) => l.id)),
     zombieCap: zombieCap(room),
+    lootRates: { buildingRifle: 0.04, carRifle: 0, regionalRifle: 0.08, shotgun: 0.03, buildingArmor: ARMOR_LOOT_RATE },
+    armorCatalog: Object.values(ARMOR),
     resDown: room.world.resources.filter((r) => r.hp <= 0).map((r) => r.id),
     events: room.events.splice(0),
     fx: room.fx.splice(0),
@@ -793,14 +1188,31 @@ wss.on('connection', (ws) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
 
-  const joinRoom = (targetRoom, name) => {
-    if (targetRoom.players.size >= 4) { send(ws, { t: 'error', text: '部屋が満員です（最大4人）' }); return; }
+  const joinRoom = (targetRoom, name, clientId) => {
+    const cid = clientId ? String(clientId).slice(0, 64) : null;
+    // 再接続・再入室: 同じclientIdのプレイヤーがいれば持ち物とスロット割り当てを維持して復帰
+    const existing = cid ? [...targetRoom.players.values()].find((q) => q.clientId === cid) : null;
+    const connectedCount = [...targetRoom.players.values()].filter((q) => q.connected).length;
+    if (!existing && connectedCount >= 4) { send(ws, { t: 'error', text: '部屋が満員です（最大4人）' }); return; }
     room = targetRoom;
-    player = newPlayer(name, room.players.size);
+    room.emptySince = null;
+    if (existing) {
+      player = existing;
+      if (player.ws && player.ws !== ws) { try { player.ws.close(); } catch {} }
+      player.ws = ws; player.connected = true;
+      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false };
+      if (name) player.name = String(name).slice(0, 12) || player.name;
+      sendWorld(room, player);
+      pushEvent(room, `${player.name} が再参加した`);
+      broadcast(room);
+      return;
+    }
+    player = newPlayer(name, connectedCount);
     player.ws = ws;
+    player.clientId = cid;
     room.players.set(player.id, player);
     sendWorld(room, player);
-    pushEvent(room, `${player.name} が参加した（${room.players.size}/4人）`);
+    pushEvent(room, `${player.name} が参加した（${connectedCount + 1}/4人）`);
     broadcast(room);
   };
 
@@ -809,13 +1221,13 @@ wss.on('connection', (ws) => {
     try { msg = JSON.parse(raw); } catch { return; }
     if (!msg || typeof msg.t !== 'string') return;
 
-    if (msg.t === 'create') { if (!room) joinRoom(createRoom(), msg.name); return; }
+    if (msg.t === 'create') { if (!room) joinRoom(createRoom(), msg.name, msg.clientId); return; }
     if (msg.t === 'join') {
       if (room) return;
       const code = String(msg.code || '').trim().toUpperCase();
       const target = rooms.get(code);
       if (!target) { send(ws, { t: 'error', text: 'その部屋コードの部屋が見つかりません' }); return; }
-      joinRoom(target, msg.name);
+      joinRoom(target, msg.name, msg.clientId);
       return;
     }
     if (!room || !player) return;
@@ -830,19 +1242,89 @@ wss.on('connection', (ws) => {
       case 'interact': playerInteract(room, player); break;
       case 'use': playerUse(room, player, String(msg.item || '')); break;
       case 'trade': playerTrade(room, player, String(msg.what || '')); break;
+      case 'craft': playerCraft(room, player, String(msg.what || '')); break;
       case 'build': playerBuild(room, player, String(msg.kind || ''), !!msg.vertical); break;
       case 'select': {
         const w = String(msg.weapon || 'bare');
-        if (w === 'bare' || player.inv[w]) player.weapon = w;
+        if (w === 'bare') { player.selectedSlot = -1; player.weapon = 'bare'; player.weaponId = null; }
+        else if (player.inv[w] && HOTBAR_WEAPONS.includes(w)) {
+          player.weapon = w;
+          const inst = bestInstance(player, w);
+          player.weaponId = inst ? inst.id : null;
+          player.selectedSlot = player.hotbar.indexOf(w);
+        }
+        break;
+      }
+      case 'setSlot': {
+        setHotbarSlot(player, Number(msg.slot),
+          msg.item === null || msg.item === undefined ? null : String(msg.item));
+        broadcast(room);
+        break;
+      }
+      case 'selectSlot': {
+        selectHotbarSlot(player, Number(msg.slot));
+        broadcast(room);
+        break;
+      }
+      case 'equipArmor': {
+        const key = msg.key ? String(msg.key) : null;
+        const slot = msg.slot ? String(msg.slot) : null;
+        if (key && ARMOR[key]) {
+          const def = ARMOR[key];
+          const cur = player.equipped[def.slot];
+          const inst = bestInstance(player, key);
+          // 装備中（最良個体）をもう一度選ぶと外す。それ以外は装備/付け替え
+          if (cur && inst && cur.id === inst.id) player.equipped[def.slot] = null;
+          else equipArmor(player, key);
+        } else if (slot && ARMOR_SLOTS.includes(slot)) {
+          player.equipped[slot] = null;
+        }
+        broadcast(room);
+        break;
+      }
+      case 'useSlot': {
+        const slot = Number(msg.slot);
+        if (selectHotbarSlot(player, slot)) {
+          const item = slot >= 0 ? player.hotbar[slot] : null;
+          if (item && ['food', 'drink', 'medkit', 'berry'].includes(item)) playerUse(room, player, item);
+        }
+        broadcast(room);
         break;
       }
       case 'restart': if (room.over || room.victory) resetRoom(room); break;
       case 'test': {
         if (process.env.TEST_HOOKS !== '1') break;
-        if (msg.action === 'giveRifle') { player.inv.rifle = true; player.inv.ammo += 20; player.weapon = 'rifle'; }
+        if (msg.action === 'giveMaterials') { player.inv.wood += 20; player.inv.stone += 20; }
+        if (msg.action === 'giveRifle') { if (!player.inv.rifle) addGear(player, 'rifle'); player.inv.ammo += 20; player.weapon = 'rifle'; player.weaponId = bestInstance(player, 'rifle').id; }
         if (msg.action === 'teleport') { player.x = Number(msg.x) || player.x; player.y = Number(msg.y) || player.y; }
         if (msg.action === 'spawnZombie') spawnEnemy(room, 'zombie', Number(msg.x) || player.x + 180, Number(msg.y) || player.y);
+        if (msg.action === 'spawnSkeleton') spawnEnemy(room, 'skeleton', Number(msg.x) || player.x + 180, Number(msg.y) || player.y);
         if (msg.action === 'setDayPhase') { room.day = Number(msg.day) || room.day; room.phase = msg.phase === 'night' ? 'night' : 'day'; room.phaseTime = 0; }
+        if (msg.action === 'nextMorning') { room.phase = 'night'; room.phaseTime = NIGHT_LEN - 0.01; }
+        if (msg.action === 'spawnRegional') { const r = REGIONS[msg.region] || REGIONS.north;
+          spawnEnemy(room, 'zombie', Number(msg.x) || r.ox + 2600, Number(msg.y) || r.oy + 1900, { region: r.key, mult: r.mult }); }
+        if (msg.action === 'giveWeapon') { const w = String(msg.weapon || 'rifle2'); if (!player.inv[w]) addGear(player, w); player.inv.ammo += 20; player.weapon = w; player.weaponId = bestInstance(player, w).id; }
+        if (msg.action === 'giveGear') { addGear(player, String(msg.item || 'knife')); }
+        if (msg.action === 'giveArmor') { addGear(player, String(msg.key || 'hat_north1')); }
+        if (msg.action === 'setDurability') { const inst = bestInstance(player, String(msg.item || 'knife'));
+          if (inst) inst.dur = Number(msg.dur) || 1; }
+        if (msg.action === 'setHp') { player.hp = Number(msg.hp) || PLAYER_MAX_HP; player.dead = false; }
+        if (msg.action === 'hurtPlayer') { damagePlayer(room, player, Number(msg.dmg) || 10); }
+        if (msg.action === 'lootSample') {
+          const rnd = mulberry32(12345); const res = {};
+          for (const region of ['center', 'north', 'west', 'south']) {
+            let armor = 0; const kinds = {};
+            for (let i = 0; i < 2000; i++) {
+              const b = { x: 0, y: 0, w: 300, h: 300, region, loot: [] };
+              rollBuildingLoot(b, rnd);
+              for (const l of b.loot) if (ARMOR[l.kind]) { armor++; kinds[l.kind] = (kinds[l.kind] || 0) + 1; }
+            }
+            res[region] = { armor, kinds };
+          }
+          pushFx(room, { type: 'msg', to: player.id, text: 'LOOTSAMPLE:' + JSON.stringify(res) });
+        }
+        if (msg.action === 'forceDrop') room.forceDrop = true;
+        if (msg.action === 'giveBerry') player.inv.berry += Number(msg.n) || 5;
         if (msg.action === 'clearEnemies') room.enemies = room.enemies.filter((e) => e.kind === 'boss');
         break;
       }
@@ -851,11 +1333,13 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (room && player) {
-      room.players.delete(player.id);
+    if (room && player && player.ws === ws) {
+      player.connected = false;
+      player.ws = null;
+      player.input = { dx: 0, dy: 0, aim: player.aim, dash: false };
       pushEvent(room, `${player.name} が退出した`);
-      if (room.players.size === 0) rooms.delete(room.code);
-      else broadcast(room);
+      if (![...room.players.values()].some((q) => q.connected)) room.emptySince = Date.now();
+      broadcast(room);
     }
   });
 });
@@ -876,6 +1360,7 @@ setInterval(() => {
   const dt = Math.min(0.1, (now - lastTick) / 1000);
   lastTick = now;
   for (const room of rooms.values()) {
+    if (room.emptySince && now - room.emptySince > 10 * 60 * 1000) { rooms.delete(room.code); continue; }
     tickRoom(room, dt);
     if (now - room.lastSnapshot >= SNAPSHOT_MS) {
       room.lastSnapshot = now;
