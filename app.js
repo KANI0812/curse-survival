@@ -17,7 +17,7 @@ let hurtFlash = 0, bannerTimer = null;
 const SLOTS = [
   { key: 'knife', icon: '🔪', name: 'ナイフ', label: 'ナイフ（攻撃力10）', weapon: true },
   { key: 'axe', icon: '🪓', name: '斧', label: '斧（攻撃力18）', weapon: true },
-  { key: 'rifle', icon: '🔫', name: 'ライフル', label: 'ライフル（攻撃力35）', weapon: true },
+  { key: 'rifle', icon: '🔫', name: 'ライフル', label: 'ライフル（攻撃力30）', weapon: true },
   { key: 'food', icon: '🍖', name: '食料', label: '食料（Fで食べる）' },
   { key: 'drink', icon: '🥤', name: '飲み物', label: '飲み物（Fで飲む）' },
   { key: 'medkit', icon: '🩹', name: '回復', label: '回復キット（Fで使う）' },
@@ -181,7 +181,7 @@ function renderHotbar(p) {
   SLOTS.forEach((slot, i) => {
     const el = bar.children[i];
     const count = slotCount(p, slot.key);
-    el.querySelector('.count').textContent = count === '' ? '' : count;
+    el.querySelector('.count').textContent = ''; // 所持数は鞄で確認（HUD最小限）
     el.classList.toggle('empty', count === 0);
     el.classList.toggle('selected', p.weapon === slot.key);
   });
@@ -213,7 +213,7 @@ function openPanel(id) {
 }
 document.querySelectorAll('.closePanel').forEach((b) => { b.onclick = () => openPanel(null); });
 function renderBag(p) {
-  const names = { knife: '🔪 ナイフ（攻10）', axe: '🪓 斧（攻18）', rifle: '🔫 ライフル（攻35）',
+  const names = { knife: '🔪 ナイフ（攻10）', axe: '🪓 斧（攻18）', rifle: '🔫 ライフル（攻30）',
     ammo: '弾薬', food: '🍖 食料', drink: '🥤 飲み物', medkit: '🩹 回復キット',
     wood: '🪵 木材', stone: '🪨 石材', berry: '🫐 ベリー' };
   $('bagList').innerHTML = Object.keys(names).map((k) => {
@@ -241,7 +241,7 @@ function renderMerchant(p) {
   $('merchantFood').textContent = `あなたの食料: ${p.inv.food}個`;
   const trades = [
     { what: 'axe', name: '🪓 斧（攻18）', cost: 7 },
-    { what: 'rifle', name: '🔫 ライフル（攻35）+弾12', cost: 10 },
+    { what: 'rifle', name: '🔫 ライフル（攻30）+弾12', cost: 10 },
     { what: 'medkit', name: '🩹 回復キット', cost: 3 },
   ];
   $('tradeList').innerHTML = trades.map((t) =>
@@ -400,16 +400,25 @@ function drawPlayer(p, x, y, t) {
   if (front) { rect(-5, -18, 10, 26, '#e8e2d4'); rect(-13, -18, 6, 28, '#7a4e2c'); rect(7, -18, 6, 28, '#7a4e2c'); }
   if (back) { rect(-11, -16, 22, 24, '#7a5230'); rect(-8, -12, 16, 10, '#8d6238'); }
   rect(-13, 6, 26, 4, '#4a3421'); // ベルト
+  rect(-2, 6, 5, 4, '#c9a227'); // バックル
+  if (front) { rect(-1, -18, 2, 24, '#5d4228'); rect(-11, 0, 7, 6, '#7a4e2c'); rect(5, 0, 7, 6, '#7a4e2c'); }
+  rect(-9, -19, 18, 5, p.color); rect(5, -15, 5, 10, p.color); // 色マフラー（見分け用）
   // 腕
   rect(-18, -14, 7, 18, '#7a4e2c'); rect(11, -14, 7, 18, '#7a4e2c');
   circle(-14, 6, 4, '#e8b98d'); circle(14, 6, 4, '#e8b98d');
   // 頭
   rect(-10, -36, 20, 19, back ? '#6b4a2f' : '#eec39b');
-  if (front) { rect(-6, -27, 3, 4, '#222'); rect(3, -27, 3, 4, '#222'); rect(-2, -20, 5, 2, '#b97f56'); }
-  if (!front && !back) { rect(4, -27, 3, 4, '#222'); }
+  if (front) { rect(-7, -30, 5, 2, '#5d4228'); rect(2, -30, 5, 2, '#5d4228');
+    rect(-6, -27, 3, 4, '#222'); rect(3, -27, 3, 4, '#222');
+    rect(-5, -26, 1, 1, '#fff'); rect(4, -26, 1, 1, '#fff');
+    rect(-1, -24, 2, 3, '#d9a06b'); rect(-2, -20, 5, 2, '#b97f56');
+    circle(-10, -25, 3, '#e8b98d'); circle(10, -25, 3, '#e8b98d'); }
+  if (!front && !back) { rect(3, -30, 5, 2, '#5d4228'); rect(4, -27, 3, 4, '#222'); rect(8, -23, 3, 2, '#d9a06b'); }
   // ニット帽
   rect(-11, -42, 22, 10, '#6e4f30'); rect(-11, -34, 22, 4, '#5d4228');
-  for (let i = -9; i < 10; i += 4) rect(i, -42, 2, 8, '#7d5a38');
+  for (let i = -9; i < 10; i += 3) rect(i, -42, 1.5, 8, '#7d5a38');
+  circle(0, -44, 4, '#8a6a44'); // ポンポン
+  rect(-11, -34, 22, 1.5, '#4e3820');
   ctx.restore();
   // 武器（照準方向）
   if (p.weapon && p.weapon !== 'bare') {
@@ -453,6 +462,10 @@ function drawZombie(e, x, y) {
   rect(-4, -21, 9, 3, '#3e2723'); // 口
   rect(-2, -21, 2, 4, '#e8e2d4'); rect(3, -21, 2, 4, '#e8e2d4');
   rect(6, -34, 5, 8, '#c62828'); // 傷
+  for (let i = 0; i < 3; i++) rect(5 + i * 3, -32 + i * 2, 4, 1.5, '#37474f'); // 縫い目
+  rect(-11, -40, 8, 4, '#4e5d3a'); rect(2, -41, 7, 4, '#435233'); // 髪の残り
+  circle(-11, -27, 3, '#7fae56'); circle(11, -27, 3, '#7fae56'); // 耳
+  rect(-12, 21, 12, 5, '#2e2a26'); rect(2, 21, 12, 5, '#2e2a26'); // 靴
   ctx.restore();
   enemyHpBar(e, x, y);
   if (e.hurt) circle(x, y - 8, 30, 'rgba(255,60,40,.3)');
@@ -477,6 +490,8 @@ function drawSkeleton(e, x, y) {
   rect(-6, -30, 5, 6, '#1a1a1a'); rect(2, -30, 5, 6, '#1a1a1a'); // 眼窩
   rect(-1, -23, 3, 4, '#1a1a1a');
   for (let i = -6; i < 7; i += 3) rect(i, -19, 2, 4, '#cfc7ae'); // 歯
+  rect(-8, -37, 6, 1.5, '#b8ae94'); rect(4, -35, 5, 1.5, '#b8ae94'); // ひび
+  rect(-11, 6, 22, 6, '#ddd5c2'); circle(-6, 9, 3, '#1a1a1a'); circle(6, 9, 3, '#1a1a1a'); // 骨盤
   ctx.restore();
   enemyHpBar(e, x, y);
   if (e.hurt) circle(x, y - 8, 28, 'rgba(255,60,40,.3)');
@@ -534,6 +549,8 @@ function drawBoss(e, x, y, t) {
   circle(-5, -42, 3.4, '#69f05a'); circle(5, -42, 3.4, '#69f05a');
   rect(-1.5, -37, 3, 4, '#2a2a2a');
   for (let i = -7; i < 8; i += 3.5) rect(i, -33, 2, 5, '#bdb096');
+  rect(-13, -50, 4, 26, '#4a3b33'); rect(9, -50, 4, 26, '#4a3b33'); // 髪
+  for (const rx of [-24, -16, 16, 24]) circle(rx, -24, 1.8, '#c9b18c'); // 鎧のリベット
   // 王冠
   rect(-12, -60, 24, 8, '#a8842c');
   for (let i = 0; i < 5; i++) {
@@ -577,38 +594,123 @@ function drawMerchant(x, y, t) {
   rect(-8, -20, 16, 16, '#eceff1'); // 白髭
   rect(-6, -27, 3, 3, '#222'); rect(3, -27, 3, 3, '#222');
   rect(-12, -42, 24, 9, '#37474f'); rect(-15, -35, 30, 4, '#37474f'); // 帽子
+  rect(-7, -30, 5, 2, '#eceff1'); rect(2, -30, 5, 2, '#eceff1'); // 眉
+  rect(-4, -22, 9, 3, '#cfd8dc'); // 口ひげ
+  rect(-13, -14, 26, 5, '#8e3b3b'); // スカーフ
+  circle(-5, -2, 2, '#e6c34a'); circle(-5, 5, 2, '#e6c34a'); // ボタン
   ctx.restore();
   ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(x - 34, y - 86, 68, 18);
   ctx.fillStyle = '#ffe082'; ctx.fillText('商人', x, y - 72);
 }
-function drawBuilding(b, searched) {
+function buildingInteriorVisible(b) {
+  if (!state) return false;
+  return state.players.some((pl) => Math.abs(pl.x - b.x) < b.w / 2 + 30 && Math.abs(pl.y - b.y) < b.h / 2 + 30);
+}
+function drawProp(pr) {
+  const x = pr.x - pr.w / 2, y = pr.y - pr.h / 2;
+  rect(x + 3, y + 4, pr.w, pr.h, 'rgba(0,0,0,.25)');
+  if (pr.kind === 'shelf') {
+    rect(x, y, pr.w, pr.h, '#5d4037');
+    for (let i = 0; i < 3; i++) {
+      rect(x + 3, y + 4 + i * (pr.h / 3), pr.w - 6, 3, '#7a5a44');
+      for (let j = 0; j < 5; j++) rect(x + 5 + j * ((pr.w - 12) / 5), y + 6 + i * (pr.h / 3), 5, pr.h / 3 - 6,
+        ['#8e3b3b','#3b5a8e','#3b8e5a','#c9a227','#6a4a8e'][Math.floor(hash(pr.seed + i * 9 + j) * 5)]);
+    }
+  } else if (pr.kind === 'table') {
+    rect(x, y, pr.w, pr.h, '#7a5a3c'); rect(x + 4, y + 4, pr.w - 8, pr.h - 8, '#8a6a48');
+    rect(x + pr.w * 0.3, y + pr.h * 0.3, 14, 10, '#e8e2d4'); circle(x + pr.w * 0.72, y + pr.h * 0.5, 6, '#b0bec5');
+  } else if (pr.kind === 'bed') {
+    rect(x, y, pr.w, pr.h, '#546e7a'); rect(x + 3, y + 3, pr.w - 6, pr.h - 6, '#78909c');
+    rect(x + 5, y + 5, 20, pr.h - 10, '#eceff1'); rect(x + 28, y + 4, pr.w - 32, pr.h - 8, '#6d4c5e');
+  } else if (pr.kind === 'sofa') {
+    rect(x, y, pr.w, pr.h, '#5e4a3a'); rect(x + 5, y + 5, pr.w / 2 - 7, pr.h - 10, '#6e5844');
+    rect(x + pr.w / 2 + 2, y + 5, pr.w / 2 - 7, pr.h - 10, '#6e5844');
+  } else { // crate
+    rect(x, y, pr.w, pr.h, '#8a6a44');
+    ctx.strokeStyle = '#5d4630'; ctx.lineWidth = 3;
+    ctx.strokeRect(x + 2, y + 2, pr.w - 4, pr.h - 4);
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + pr.w, y + pr.h);
+    ctx.moveTo(x + pr.w, y); ctx.lineTo(x, y + pr.h); ctx.stroke();
+  }
+}
+function drawBuilding(b, searched, lootTakenSet) {
   const x = b.x - b.w / 2, y = b.y - b.h / 2;
+  const interior = buildingInteriorVisible(b);
   rect(x + 8, y + 10, b.w, b.h, 'rgba(0,0,0,.3)');
-  rect(x, y, b.w, b.h, searched ? '#5a5148' : '#6e6255'); // 壁
-  rect(x + 10, y + 10, b.w - 20, b.h - 20, searched ? '#4c443c' : '#7d6f5e'); // 屋根
-  // 屋根のひび・穴
+  if (interior) {
+    // 室内: 木の床・絨毯・家具・ルート（屋根は透過）
+    rect(x, y, b.w, b.h, '#a07a52');
+    for (let fy = y + 14; fy < y + b.h; fy += 22) rect(x + 4, fy, b.w - 8, 2, 'rgba(70,50,32,.45)');
+    for (let i = 0; i < 8; i++) rect(x + hash(b.seed + i) * (b.w - 30), y + hash(b.seed + i + 40) * (b.h - 20), 18, 4, 'rgba(40,30,20,.35)');
+    ctx.fillStyle = 'rgba(120,52,52,.75)';
+    ctx.beginPath(); ctx.ellipse(b.x, b.y, b.w * 0.27, b.h * 0.24, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(230,195,74,.6)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(b.x, b.y, b.w * 0.22, b.h * 0.19, 0, 0, Math.PI * 2); ctx.stroke();
+    for (const pr of b.props || []) drawProp(pr);
+    const lootIcon = { ammo: '🔸', food: '🍖', drink: '🥤', medkit: '🩹', rifle: '🔫', axe: '🪓' };
+    for (const l of b.loot || []) {
+      if (lootTakenSet && lootTakenSet.has(l.id)) continue;
+      const bobY = Math.sin(performance.now() / 300 + l.id) * 3;
+      circle(l.x, l.y + 9, 15, 'rgba(255,224,130,.35)');
+      ctx.font = '24px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(lootIcon[l.kind] || '❓', l.x, l.y + 6 + bobY);
+    }
+    // 壁（南中央に扉口）
+    ctx.fillStyle = '#4e3b2a';
+    ctx.fillRect(x - 6, y - 8, b.w + 12, 16);
+    ctx.fillRect(x - 8, y, 16, b.h);
+    ctx.fillRect(x + b.w - 8, y, 16, b.h);
+    ctx.fillRect(x - 6, y + b.h - 8, b.w / 2 - 28 + 6, 16);
+    ctx.fillRect(b.x + 28, y + b.h - 8, b.w / 2 - 28 + 6, 16);
+    rect(b.x - 34, y + b.h + 6, 68, 10, '#7a756f'); // 玄関ステップ
+    return;
+  }
+  // 外観: ボロボロの廃墟（名前なし）
+  rect(x, y, b.w, b.h, '#6e6255'); // 壁
+  // レンガ模様とひび・蔦
+  for (let fy = y + 12; fy < y + b.h - 8; fy += 16) rect(x + 4, fy, b.w - 8, 2, 'rgba(40,32,26,.28)');
+  for (let i = 0; i < 6; i++) {
+    const cx = x + 14 + hash(b.seed + i + 200) * (b.w - 28);
+    rect(cx, y + 10 + hash(b.seed + i + 210) * 30, 3, 26 + hash(b.seed + i) * 30, 'rgba(30,24,20,.5)');
+  }
+  for (let i = 0; i < 10; i++) {
+    circle(x + 10 + hash(b.seed + i + 300) * (b.w - 20), y + b.h - 12 - hash(b.seed + i + 310) * 46,
+      6 + hash(b.seed + i) * 6, 'rgba(62,110,52,.65)');
+  }
+  rect(x + 10, y + 10, b.w - 20, b.h - 20, '#7d6f5e'); // 屋根
+  for (let fy = y + 18; fy < y + b.h - 14; fy += 15) rect(x + 12, fy, b.w - 24, 3, 'rgba(52,42,34,.4)'); // 瓦
   for (let i = 0; i < 7; i++) {
     const hx = x + 16 + hash(b.seed + i) * (b.w - 40);
     const hy = y + 16 + hash(b.seed + i + 50) * (b.h - 40);
     rect(hx, hy, 14 + hash(b.seed + i + 9) * 26, 5, 'rgba(30,26,22,.55)');
   }
   rect(x + 10, y + 10, b.w - 20, 6, 'rgba(255,255,255,.08)');
-  // 窓
+  // 窓（割れた窓・枠）
   for (let i = 0; i < 4; i++) {
     const wx = x + 24 + i * ((b.w - 60) / 3);
+    if (Math.abs(wx + 10 - b.x) < 42) continue; // 扉の上は空ける
+    rect(wx - 2, y + b.h - 36, 24, 20, '#8d7d68');
     rect(wx, y + b.h - 34, 20, 16, hash(b.seed + i + 99) > 0.4 ? '#2c3844' : '#14181d');
-    rect(wx, y + b.h - 34, 20, 3, '#8d7d68');
+    rect(wx + 9, y + b.h - 34, 2, 16, '#8d7d68');
+    if (hash(b.seed + i + 120) > 0.55) { ctx.strokeStyle = 'rgba(200,220,235,.6)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(wx + 2, y + b.h - 20); ctx.lineTo(wx + 12, y + b.h - 30); ctx.lineTo(wx + 18, y + b.h - 22); ctx.stroke(); }
   }
-  // ドア（分かりやすく）
+  // ドア（南中央・分かりやすく）
   const dx = b.x - 17, dy = y + b.h - 46;
-  rect(dx - 4, dy - 4, 42, 50, '#3e2f22');
-  rect(dx, dy, 34, 46, searched ? '#4a3826' : '#7a4e2c');
-  rect(dx + 4, dy + 4, 26, 16, searched ? '#3c2d1e' : '#8a5a34');
+  rect(dx - 5, dy - 6, 44, 52, '#3e2f22');
+  rect(dx, dy, 34, 46, '#7a4e2c');
+  rect(dx + 4, dy + 4, 26, 16, '#8a5a34');
+  rect(dx + 4, dy + 25, 26, 16, '#6e4526');
   circle(dx + 27, dy + 26, 3.5, '#e6c34a');
-  if (searched) { ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.font = '12px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('調査済み', b.x, y - 6); }
+  rect(b.x - 34, y + b.h + 2, 68, 10, '#7a756f'); // 玄関ステップ
+  // 瓦礫
+  for (let i = 0; i < 5; i++) {
+    circle(x + 12 + hash(b.seed + i + 400) * (b.w - 24), y + b.h + 10 + hash(b.seed + i + 410) * 14,
+      5 + hash(b.seed + i) * 6, '#6a655e');
+  }
 }
+
 function drawCar(c, searched) {
   ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.rot);
   rect(-44, -20, 96, 48, 'rgba(0,0,0,.3)');
@@ -716,7 +818,7 @@ function draw() {
   const cssW = Number(canvas.dataset.cssW) || wrap.clientWidth;
   const cssH = Number(canvas.dataset.cssH) || wrap.clientHeight;
   const dpr = Number(canvas.dataset.dpr) || 1;
-  const zoom = Math.max(0.55, Math.min(1.15, cssH / 880));
+  const zoom = Math.max(0.6, Math.min(1.25, cssH / 760));
   const myPos = interpPos('p' + p.id, p);
   const camX = myPos.x - cssW / zoom / 2, camY = myPos.y - cssH / zoom / 2;
 
@@ -793,8 +895,9 @@ function draw() {
   }
 
   const searchedSet = new Set(state.searched || []);
+  const lootTakenSet = new Set(state.lootTaken || []);
   const resDownSet = new Set(state.resDown || []);
-  for (const b of world.buildings) if (inView(b.x, b.y, 320)) drawBuilding(b, searchedSet.has(b.id));
+  for (const b of world.buildings) if (inView(b.x, b.y, 320)) drawBuilding(b, searchedSet.has(b.id), lootTakenSet);
   for (const c of world.cars) if (inView(c.x, c.y)) drawCar(c, searchedSet.has(c.id));
   for (const r of world.resources) if (inView(r.x, r.y)) drawResource(r, resDownSet.has(r.id));
   for (const s of state.structures) if (inView(s.x, s.y)) drawStructure(s);
@@ -959,3 +1062,10 @@ setInterval(() => {
 applyRotate();
 resize();
 requestAnimationFrame(draw);
+
+// テスト用フック（サーバー側でTEST_HOOKS=1のときだけ有効）
+if (new URLSearchParams(location.search).get('test') === '1') {
+  window.__csTest = (action, opts = {}) => send({ t: 'test', action, ...opts });
+  window.__csWorld = () => world;
+  window.__csState = () => state;
+}
