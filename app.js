@@ -424,6 +424,28 @@ function renderView(key, cur, now, dt, isPlayer) {
 // 自プレイヤーの衝突（サーバーと同じ判定・同じ数値をクライアントでも行い、めり込みと押し戻しを防ぐ）
 const PLAYER_RADIUS = 15;
 const DOOR_HALF = 42;
+// 街の境界壁（サーバーの BORDER_WALLS と同じ）。接続道路の幅156だけ開いている。
+function borderWallsClient() {
+  if (world && Array.isArray(world.borderWalls) && world.borderWalls.length) return world.borderWalls;
+  const TW = 5200, TH = 3800, t = 36, half = t / 2, gap = 78, walls = [];
+  const hWall = (y, x1, x2, openX = null) => {
+    if (openX == null) { walls.push({ x: x1, y: y - half, w: x2 - x1, h: t }); return; }
+    walls.push({ x: x1, y: y - half, w: (openX - gap) - x1, h: t });
+    walls.push({ x: openX + gap, y: y - half, w: x2 - (openX + gap), h: t });
+  };
+  const vWall = (x, y1, y2, openY = null) => {
+    if (openY == null) { walls.push({ x: x - half, y: y1, w: t, h: y2 - y1 }); return; }
+    walls.push({ x: x - half, y: y1, w: t, h: (openY - gap) - y1 });
+    walls.push({ x: x - half, y: openY + gap, w: t, h: y2 - (openY + gap) });
+  };
+  hWall(TH, TW, TW * 2, TW + 2600); hWall(TH * 2, TW, TW * 2, TW + 2600);
+  vWall(TW, TH, TH * 2, TH + 1900);
+  hWall(0, TW, TW * 2); vWall(TW, 0, TH); vWall(TW * 2, 0, TH);
+  vWall(0, TH, TH * 2); hWall(TH, 0, TW); hWall(TH * 2, 0, TW);
+  hWall(TH * 3, TW, TW * 2); vWall(TW, TH * 2, TH * 3); vWall(TW * 2, TH * 2, TH * 3);
+  vWall(TW * 2, TH, TH * 2);
+  return walls;
+}
 function clientSolids(ent) {
   const solids = [];
   const resDown = new Set((state && state.resDown) || []);
@@ -443,6 +465,11 @@ function clientSolids(ent) {
     const sd = DECOR_SOLID[d.kind];
     if (!sd || Math.abs(ent.x - d.x) > 110 || Math.abs(ent.y - d.y) > 110) continue;
     solids.push({ x: d.x, y: d.y + sd[0], cr: sd[1] });
+  }
+  for (const bw of borderWallsClient()) {
+    if (Math.abs(ent.x - (bw.x + bw.w / 2)) > bw.w / 2 + 320 ||
+        Math.abs(ent.y - (bw.y + bw.h / 2)) > bw.h / 2 + 320) continue;
+    solids.push({ x: bw.x + bw.w / 2, y: bw.y + bw.h / 2, hw: bw.w / 2, hh: bw.h / 2 });
   }
   solids.push({ x: world.merchant.x, y: world.merchant.y + 6, hw: 84, hh: 24 });
   solids.push({ x: world.merchant.x - 122, y: world.merchant.y + 14, hw: 26, hh: 16 });
@@ -1768,6 +1795,10 @@ function lineBlockedClient(x1, y1, x2, y2) {
     if (st.kind === 'campfire' || st.kind === 'gate' || st.kind === 'spike') continue;
     if (segmentRectHit(x1, y1, x2, y2, { x: st.x, y: st.y, hw: st.w / 2, hh: st.h / 2 })) return true;
   }
+  for (const bw of borderWallsClient()) { // 境界壁の向こうの敵は狙わない（弾も止まる）
+    if (segmentRectHit(x1, y1, x2, y2,
+      { x: bw.x + bw.w / 2, y: bw.y + bw.h / 2, hw: bw.w / 2, hh: bw.h / 2 })) return true;
+  }
   for (const c of world.cars || []) {
     if (Math.abs(x1 - c.x) > 820 || Math.abs(y1 - c.y) > 820) continue;
     if (segmentRectHit(x1, y1, x2, y2, { x: c.x, y: c.y, hw: c.w / 2, hh: c.h / 2 })) return true;
@@ -2857,6 +2888,38 @@ function draw() {
     if (r.w > r.h) for (let x = Math.max(r.x + 40, Math.floor(viewL / 200) * 200); x < Math.min(r.x + r.w, viewR); x += 200) ctx.fillRect(x, r.y + r.h / 2 - 3, 62, 6);
     else for (let y = Math.max(r.y + 40, Math.floor(viewT / 200) * 200); y < Math.min(r.y + r.h, viewB); y += 200) ctx.fillRect(r.x + r.w / 2 - 3, y, 6, 62);
   }
+  // 街の境界壁（接続道路のところだけ開いている石壁。判定と同じ36px厚）
+  for (const bw of borderWallsClient()) {
+    if (bw.x + bw.w < viewL || bw.x > viewR || bw.y + bw.h < viewT || bw.y > viewB) continue;
+    const horiz = bw.w >= bw.h;
+    rect(bw.x - 3, bw.y - 3, bw.w + 6, bw.h + 6, 'rgba(0,0,0,.45)'); // 影・縁
+    rect(bw.x, bw.y, bw.w, bw.h, '#5d5348');
+    if (horiz) rect(bw.x, bw.y, bw.w, 9, '#8a7a68');                 // 上面の明るい帯
+    else rect(bw.x, bw.y, 9, bw.h, '#8a7a68');
+    // 石の継ぎ目（画面内だけ）
+    ctx.fillStyle = 'rgba(0,0,0,.35)';
+    if (horiz) {
+      for (let x = Math.max(bw.x + 40, Math.floor(viewL / 78) * 78); x < Math.min(bw.x + bw.w, viewR); x += 78) {
+        ctx.fillRect(x, bw.y + 4, 4, bw.h - 8);
+      }
+      ctx.fillRect(Math.max(bw.x, viewL), bw.y + bw.h / 2 - 2,
+        Math.min(bw.x + bw.w, viewR) - Math.max(bw.x, viewL), 4);
+    } else {
+      for (let y = Math.max(bw.y + 40, Math.floor(viewT / 78) * 78); y < Math.min(bw.y + bw.h, viewB); y += 78) {
+        ctx.fillRect(bw.x + 4, y, bw.w - 8, 4);
+      }
+      ctx.fillRect(bw.x + bw.w / 2 - 2, Math.max(bw.y, viewT), 4,
+        Math.min(bw.y + bw.h, viewB) - Math.max(bw.y, viewT));
+    }
+    // 両端の柱（開口部の端が入口だと分かるように、壁の内側だけに描く）
+    const post = (px, py) => {
+      rect(px - 17, py - 17, 34, 34, '#4a4038');
+      rect(px - 13, py - 13, 26, 26, '#7d6f5e');
+      rect(px - 13, py - 13, 26, 7, '#a08b74');
+    };
+    if (horiz) { post(bw.x + 18, bw.y + bw.h / 2); post(bw.x + bw.w - 18, bw.y + bw.h / 2); }
+    else { post(bw.x + bw.w / 2, bw.y + 18); post(bw.x + bw.w / 2, bw.y + bw.h - 18); }
+  }
   // 街の名前（中心付近に表示）
   for (const t of world.towns || []) {
     const cx = t.ox + t.w / 2, cy = t.oy + 220;
@@ -3041,6 +3104,10 @@ function drawMinimap(p) {
     }
     g.fillStyle = 'rgba(200,200,200,.35)';
     for (const b of world.buildings) g.fillRect(b.x * sx - 3, b.y * sy - 3, 6, 6);
+    g.fillStyle = 'rgba(40,32,24,.95)'; // 境界壁（接続道路の開口部だけ空く）
+    for (const bw of borderWallsClient()) {
+      g.fillRect(bw.x * sx, bw.y * sy, Math.max(2, bw.w * sx), Math.max(2, bw.h * sy));
+    }
     g.fillStyle = 'rgba(140,140,140,.8)';
     g.beginPath(); g.arc(world.plaza.x * sx, world.plaza.y * sy, world.plaza.r * sx, 0, Math.PI * 2); g.fill();
     g.font = '16px sans-serif'; g.textAlign = 'center'; g.fillStyle = '#fff';

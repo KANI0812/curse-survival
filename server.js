@@ -28,6 +28,49 @@ const REGION_CAP = 8; // 北・西・南それぞれのゾンビ上限（中央�
 const BASE_POS = { x: TOWN_W + 760, y: TOWN_H + 1500 };
 const MERCHANT_POS = { x: TOWN_W + 920, y: TOWN_H + 1360 };
 const PLAZA = { x: TOWN_W + 4450, y: TOWN_H + 1900, r: 650 };
+// 街の境界壁: 街同士をつなぐ道路（北-中央-南の縦道 x=7800、西-中央の横道 y=5700、
+// どちらも幅156）の部分だけ開けて、それ以外の街の境界と外周は通れない壁にする。
+// 広場は中央の街の東側の内部にあるので、横道を東へ進めばそのまま入れる（壁で塞がない）。
+const BORDER_WALL_T = 36; // 壁の厚み（見た目と当たり判定で共通）
+const ROAD_GAP = 156;     // 開口部の幅＝接続道路の幅
+const TOWN_GATES = [
+  { a: 'north', b: 'center', x: TOWN_W + 2600, y: TOWN_H },
+  { a: 'west',  b: 'center', x: TOWN_W,        y: TOWN_H + 1900 },
+  { a: 'south', b: 'center', x: TOWN_W + 2600, y: TOWN_H * 2 },
+];
+function makeBorderWalls() {
+  const t = BORDER_WALL_T, half = t / 2, gap = ROAD_GAP / 2;
+  const walls = [];
+  // 横向きの壁（中心線 y、x1〜x2）。openX があればその中心に幅156の開口部を作る
+  const hWall = (y, x1, x2, openX = null) => {
+    if (openX == null) { walls.push({ x: x1, y: y - half, w: x2 - x1, h: t }); return; }
+    walls.push({ x: x1, y: y - half, w: (openX - gap) - x1, h: t });
+    walls.push({ x: openX + gap, y: y - half, w: x2 - (openX + gap), h: t });
+  };
+  // 縦向きの壁（中心線 x、y1〜y2）
+  const vWall = (x, y1, y2, openY = null) => {
+    if (openY == null) { walls.push({ x: x - half, y: y1, w: t, h: y2 - y1 }); return; }
+    walls.push({ x: x - half, y: y1, w: t, h: (openY - gap) - y1 });
+    walls.push({ x: x - half, y: openY + gap, w: t, h: y2 - (openY + gap) });
+  };
+  // 街同士の境界（接続道路のところだけ開く）
+  hWall(TOWN_H, TOWN_W, TOWN_W * 2, TOWN_W + 2600);       // 北-中央
+  hWall(TOWN_H * 2, TOWN_W, TOWN_W * 2, TOWN_W + 2600);   // 中央-南
+  vWall(TOWN_W, TOWN_H, TOWN_H * 2, TOWN_H + 1900);       // 西-中央
+  // 外周（街のない四隅・東側の空き地へ出られないようにする）
+  hWall(0, TOWN_W, TOWN_W * 2);                            // 北の街の北
+  vWall(TOWN_W, 0, TOWN_H);                                // 北の街の西
+  vWall(TOWN_W * 2, 0, TOWN_H);                            // 北の街の東
+  vWall(0, TOWN_H, TOWN_H * 2);                            // 西の街の西
+  hWall(TOWN_H, 0, TOWN_W);                                // 西の街の北
+  hWall(TOWN_H * 2, 0, TOWN_W);                            // 西の街の南
+  hWall(TOWN_H * 3, TOWN_W, TOWN_W * 2);                   // 南の街の南
+  vWall(TOWN_W, TOWN_H * 2, TOWN_H * 3);                   // 南の街の西
+  vWall(TOWN_W * 2, TOWN_H * 2, TOWN_H * 3);               // 南の街の東
+  vWall(TOWN_W * 2, TOWN_H, TOWN_H * 2);                   // 中央の街の東（広場の東側）
+  return walls;
+}
+const BORDER_WALLS = makeBorderWalls();
 function regionAt(x, y) {
   for (const r of Object.values(REGIONS)) {
     if (x >= r.ox && x < r.ox + TOWN_W && y >= r.oy && y < r.oy + TOWN_H) return r;
@@ -324,7 +367,7 @@ function generateWorld(seed) {
     decor.push({ kind: rnd() < 0.5 ? 'bones' : 'poison', x: PLAZA.x + Math.cos(a) * r, y: PLAZA.y + Math.sin(a) * r, seed: Math.floor(rnd() * 1e9) });
   }
   const towns = Object.values(REGIONS).map((r) => ({ key: r.key, name: r.name, ox: r.ox, oy: r.oy, w: TOWN_W, h: TOWN_H, mult: r.mult }));
-  return { buildings, cars, resources, decor, roads, towns };
+  return { buildings, cars, resources, decor, roads, towns, borderWalls: BORDER_WALLS };
 }
 
 // ---- 部屋 ----
@@ -692,6 +735,10 @@ function staticSolidsFor(world) {
     const sd = DECOR_SOLID[d.kind];
     if (sd) list.push({ x: d.x, y: d.y + sd.dy, cr: sd.r });
   }
+  // 街の境界壁（接続道路の開口部以外は通れない。弾も建物の壁と同じく止まる）
+  for (const bw of world.borderWalls || BORDER_WALLS) {
+    list.push({ x: bw.x + bw.w / 2, y: bw.y + bw.h / 2, hw: bw.w / 2, hh: bw.h / 2, border: true });
+  }
   // 商人の屋台（カウンター）と両脇の作業台・チェスト
   list.push({ x: MERCHANT_POS.x, y: MERCHANT_POS.y + 6, hw: 84, hh: 24 });
   list.push({ x: MERCHANT_POS.x - 122, y: MERCHANT_POS.y + 14, hw: 26, hh: 16 });
@@ -976,8 +1023,17 @@ function rollRegionalDrops(region, rnd) {
   };
 }
 function addDrop(room, kind, amount, x, y) {
-  room.drops.push({ id: uid(), kind, amount, bornAt: Date.now(),
-    x: x + Math.random() * 30 - 15, y: y + Math.random() * 30 - 15 });
+  let dx = x + Math.random() * 30 - 15, dy = y + Math.random() * 30 - 15;
+  // 境界壁の真上に落ちて拾えなくならないよう、一番近い壁の外へ出す
+  for (const bw of BORDER_WALLS) {
+    if (dx <= bw.x - 4 || dx >= bw.x + bw.w + 4 || dy <= bw.y - 4 || dy >= bw.y + bw.h + 4) continue;
+    const exits = [
+      { d: dx - bw.x, x: bw.x - 8, y: dy }, { d: bw.x + bw.w - dx, x: bw.x + bw.w + 8, y: dy },
+      { d: dy - bw.y, x: dx, y: bw.y - 8 }, { d: bw.y + bw.h - dy, x: dx, y: bw.y + bw.h + 8 },
+    ].sort((a, b) => a.d - b.d);
+    dx = exits[0].x; dy = exits[0].y;
+  }
+  room.drops.push({ id: uid(), kind, amount, bornAt: Date.now(), x: dx, y: dy });
   if (room.drops.length > 160) room.drops.splice(0, room.drops.length - 160); // 無限増殖防止
 }
 function damageEnemy(room, e, dmg, fromPlayer) {
@@ -1238,6 +1294,26 @@ function playerBuild(room, p, kind, vertical) {
   pushFx(room, { type: 'msg', to: p.id, text: '建築した！' });
 }
 
+// 敵が別の街の目的地へ向かうとき、境界壁に張り付かず接続道路の開口部を経由させる。
+// まず開口部の手前（自分の街側）に寄り、次に開口部を抜けた先を目指す。
+function gateWaypoint(e, tx, ty) {
+  const from = regionAt(e.x, e.y), to = regionAt(tx, ty);
+  if (!from || !to || from.key === to.key) return null;
+  const nextKey = from.key === 'center' ? to.key : 'center'; // 街同士は中央経由でつながる
+  const gate = TOWN_GATES.find((g) =>
+    (g.a === from.key && g.b === nextKey) || (g.b === from.key && g.a === nextKey));
+  if (!gate) return null;
+  const next = REGIONS[nextKey];
+  const dirX = Math.sign((next.ox + TOWN_W / 2) - gate.x);
+  const dirY = Math.sign((next.oy + TOWN_H / 2) - gate.y);
+  const pre = { x: gate.x - dirX * 110, y: gate.y - dirY * 110 };
+  // 開口部の正面（幅156の内側）にいる間は抜けた先を目指し続ける。
+  // 手前との距離だけで切り替えると、開口部の途中で目標が前後して止まってしまう。
+  const perp = dirX ? Math.abs(e.y - gate.y) : Math.abs(e.x - gate.x);
+  if (perp >= 55 && Math.hypot(e.x - pre.x, e.y - pre.y) > 90) return pre;
+  return { x: gate.x + dirX * 110, y: gate.y + dirY * 110 };
+}
+
 // ---- シミュレーション ----
 function tickRoom(room, dt) {
   if (room.over) return;
@@ -1431,9 +1507,9 @@ function tickRoom(room, dt) {
       const pb = insideBuilding(p);
       if (pb && pb !== eBuilding) return false; // 建物内プレイヤーは外から索敵しない
       if (isRegional) {
-        // 自分の街の外のプレイヤーは追わない
-        if (p.x < home.ox - 80 || p.x > home.ox + TOWN_W + 80 ||
-            p.y < home.oy - 80 || p.y > home.oy + TOWN_H + 80) return false;
+        // 自分の街の外のプレイヤーは追わない（境界壁の開口部から他地域へ出ていかない）
+        const pr = regionAt(p.x, p.y);
+        if (!pr || pr.key !== home.key) return false;
       }
       return true;
     };
@@ -1500,6 +1576,9 @@ function tickRoom(room, dt) {
         }
       }
     }
+    // 目的地が別の街なら、境界壁の開口部（接続道路）を経由する
+    const waypoint = gateWaypoint(e, tx, ty);
+    if (waypoint) { tx = waypoint.x; ty = waypoint.y; }
     const dTarget = Math.hypot(tx - e.x, ty - e.y);
     const stopDist = attackTarget && attackTarget.type === 'base' ? 78 : (e.r + 26);
     // 近くの建築物を殴る（進路を塞ぐ壁）
@@ -1633,7 +1712,8 @@ function sendWorld(room, p) {
     world: { w: WORLD.w, h: WORLD.h, base: BASE_POS, merchant: MERCHANT_POS, plaza: PLAZA,
       buildings: room.world.buildings, cars: room.world.cars,
       resources: room.world.resources.map((r) => ({ id: r.id, kind: r.kind, x: Math.round(r.x), y: Math.round(r.y), seed: r.seed })),
-      decor: room.world.decor, roads: room.world.roads, towns: room.world.towns },
+      decor: room.world.decor, roads: room.world.roads, towns: room.world.towns,
+      borderWalls: room.world.borderWalls || BORDER_WALLS },
   });
 }
 function snapshot(room) {
